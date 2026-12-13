@@ -1,0 +1,16 @@
+# Daten, Datenbanken und Uploads bleiben auf dem NAS
+data/
+*.sqlite
+*.lock
+*.log
+# Echte Zugangsdaten – nie hochladen
+config.ini
+config.ini.bak
+.env
+*.bak
+# Pförtner (Nginx Proxy Manager) enthält SSL-Schlüssel
+pfoertner/
+# Python-Zwischendateien
+__pycache__/
+*.pyc
+.DS_Store

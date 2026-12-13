@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Raumplan">
+<title>Raumplan</title>
+<style>
+  :root {
+    --grund: #f4f5f7;
+    --flaeche: #ffffff;
+    --linie: #e3e5ea;
+    --linie-stark: #c9ccd4;
+    --text: #1d2129;
+    --text-leise: #6b7180;
+    --akzent: #1f5fd1;
+    --akzent-text: #ffffff;
+    --heute: #fff7e0;
+    --gefahr: #c9372c;
+    --jetzt: #e5484d;
+    --schatten: 0 10px 40px rgba(20, 24, 33, .18);
+    --rund: 12px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--grund); color: var(--text);
+    display: flex; flex-direction: column; overflow: hidden;
+    touch-action: manipulation; -webkit-user-select: none; user-select: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+
+  /* ---------- Kopfzeile ---------- */
+  .leiste {
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 16px; background: var(--flaeche); border-bottom: 1px solid var(--linie);
+  }
+  .segmente { display: flex; background: var(--grund); border-radius: 10px; padding: 3px; }
+  .segmente button {
+    padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 15px; color: var(--text-leise);
+    min-height: 40px;
+  }
+  .segmente button.an { background: var(--flaeche); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .nav { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  .rund {
+    width: 44px; height: 44px; border-radius: 50%; font-size: 24px; line-height: 1;
+    display: grid; place-items: center; background: var(--grund);
+  }
+  .rund:active, .knopf:active, .segmente button:active { opacity: .6; }
+  .knopf {
+    min-height: 44px; padding: 0 16px; border-radius: 10px; font-weight: 600; font-size: 15px;
+    background: var(--grund);
+  }
+  .knopf.primaer { background: var(--akzent); color: var(--akzent-text); }
+  .knopf.gefahr { background: #fdecea; color: var(--gefahr); }
+  #titel { font-size: 20px; font-weight: 700; margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #titel small { font-weight: 500; color: var(--text-leise); font-size: 15px; margin-left: 6px; }
+  .rechts { display: flex; align-items: center; gap: 14px; }
+  #uhr { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer;
+         padding: 8px 6px; margin: -8px -6px; border-radius: 8px; }
+  #uhr:active { background: var(--grund); }
+  #status { font-size: 13px; color: var(--text-leise); text-align: right; line-height: 1.2; white-space: pre-line; }
+  #status.fehler { color: var(--gefahr); font-weight: 600; }
+
+  /* ---------- Raum-Reiter ---------- */
+  .raeume {
+    display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; background: var(--flaeche);
+    border-bottom: 1px solid var(--linie); -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .raeume::-webkit-scrollbar { display: none; }
+  .raeume button {
+    flex: none; min-height: 40px; padding: 0 16px; border-radius: 20px; font-size: 15px; font-weight: 600;
+    background: var(--grund); color: var(--text); display: flex; align-items: center; gap: 8px;
+  }
+  .raeume button .punkt { width: 10px; height: 10px; border-radius: 50%; }
+  .raeume button.an { background: var(--text); color: #fff; }
+  .raeume .rechtsbuendig { margin-left: auto; }
+  .raeume .segmente { flex: none; }
+  .raeume .filter { flex: none; }
+  .raeume .filter.an { background: #fff1c2; color: var(--text); }
+  .termin .glocke { float: right; margin-left: 2px; font-size: 12px; }
+
+  /* ---------- Liste ---------- */
+  .liste { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 8px 16px 24px; }
+  .liste h3 { margin: 18px 0 8px; font-size: 17px; color: var(--text-leise); font-weight: 600; }
+  .liste h3.heute { color: var(--jetzt); }
+  .liste h3:first-child { margin-top: 8px; }
+  .eintrag {
+    display: flex; align-items: center; gap: 14px; padding: 12px 14px; margin-bottom: 8px;
+    background: var(--hell); border-left: 5px solid var(--farbe); border-radius: 10px; width: 100%; text-align: left;
+  }
+  .eintrag .zeit { width: 118px; flex: none; font-weight: 700; font-variant-numeric: tabular-nums; font-size: 16px; }
+  .eintrag .mitte { flex: 1; min-width: 0; }
+  .eintrag .t { font-size: 17px; font-weight: 600; }
+  .eintrag .r { color: var(--text-leise); font-size: 14px; margin-top: 2px; }
+  .glockenschalter {
+    flex: none; min-width: 112px; min-height: 44px; padding: 0 14px; border-radius: 22px; font-weight: 600; font-size: 15px;
+    display: flex; align-items: center; justify-content: center; gap: 6px; background: #fff; border: 1px solid var(--linie-stark);
+  }
+  .glockenschalter.an { background: #fff1c2; border-color: #f0c64a; }
+  .glockenschalter:disabled { opacity: .5; }
+
+  /* ---------- Wochenraster ---------- */
+  main { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--flaeche); }
+  .kopf, .ganz { display: grid; border-bottom: 1px solid var(--linie); }
+  .kopf div { padding: 8px 6px; text-align: center; font-size: 15px; font-weight: 600; color: var(--text-leise); }
+  .kopf div b { display: block; font-size: 22px; color: var(--text); font-weight: 700; }
+  .kopf div.kw { color: var(--text-leise); font-size: 12px; padding: 8px 2px; }
+  .kopf div.kw b { font-size: 22px; color: var(--text-leise); }
+  .liste-kw { font-size: 13px; font-weight: 600; color: var(--text-leise); text-transform: uppercase; letter-spacing: .04em; margin: 8px 0 -4px; }
+  .kopf div.heute b {
+    display: inline-block; min-width: 36px; padding: 0 8px; border-radius: 18px;
+    background: var(--jetzt); color: #fff;
+  }
+  .ganz { min-height: 0; }
+  .ganz > div { padding: 3px; display: flex; flex-direction: column; gap: 3px; border-left: 1px solid var(--linie); }
+  .ganz > div:first-child { border-left: 0; font-size: 11px; color: var(--text-leise); align-items: flex-end; justify-content: center; padding-right: 6px; }
+  .rumpf { flex: 1; display: grid; position: relative; min-height: 0; }
+  .stunden { position: relative; }
+  .stunden span {
+    position: absolute; right: 6px; transform: translateY(-50%);
+    font-size: 12px; color: var(--text-leise); font-variant-numeric: tabular-nums;
+  }
+  .spalte { position: relative; border-left: 1px solid var(--linie); }
+  .spalte.heute { background: var(--heute); }
+  .spalte .linie { position: absolute; left: 0; right: 0; border-top: 1px solid var(--linie); pointer-events: none; }
+  .spalte .linie.halb { border-top-style: dashed; border-color: #eef0f3; }
+  .jetzt { position: absolute; left: -1px; right: 0; border-top: 2px solid var(--jetzt); pointer-events: none; z-index: 3; }
+  .jetzt::before { content: ""; position: absolute; left: -5px; top: -6px; width: 10px; height: 10px; border-radius: 50%; background: var(--jetzt); }
+
+  .termin {
+    position: absolute; border-radius: 8px; padding: 4px 7px; overflow: hidden; z-index: 2;
+    border-left: 4px solid var(--farbe); background: var(--hell); color: var(--text);
+    font-size: 13px; line-height: 1.25; text-align: left;
+  }
+  .termin .zeit { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .termin .t { font-weight: 600; display: block; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: break-word; }
+  .termin .r { color: var(--text-leise); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .termin.flach { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .termin.flach .zeit { flex: none; }
+  .termin.flach .t { flex: 1 1 auto; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-hyphens: none; hyphens: none; }
+  .termin.flach .r { display: none; }
+  .termin.flach .serie, .termin.flach .glocke { order: 9; flex: none; }
+  .termin .serie { float: right; color: var(--text-leise); margin-left: 4px; }
+  .ganz .termin { position: static; padding: 4px 7px; white-space: nowrap; text-overflow: ellipsis; }
+
+  .leer {
+    flex: 1; display: grid; place-items: center; color: var(--text-leise); font-size: 17px;
+  }
+
+  /* ---------- Dialoge ---------- */
+  .schleier {
+    position: fixed; inset: 0; background: rgba(20, 24, 33, .45); z-index: 50;
+    display: none; align-items: center; justify-content: center; padding: 24px;
+  }
+  .schleier.offen { display: flex; }
+  .karte {
+    background: var(--flaeche); border-radius: 18px; box-shadow: var(--schatten);
+    width: 100%; max-width: 520px; max-height: 100%; overflow: auto; padding: 22px 24px;
+  }
+  .karte h2 { margin: 0 0 4px; font-size: 22px; }
+  .karte .unter { color: var(--text-leise); margin: 0 0 16px; font-size: 15px; }
+  .feld { display: block; margin-bottom: 14px; }
+  .feld > span { display: block; font-size: 13px; font-weight: 600; color: var(--text-leise); margin-bottom: 6px; }
+  .feld input, .feld select {
+    width: 100%; font: inherit; font-size: 17px; padding: 11px 12px; border-radius: 10px;
+    border: 1px solid var(--linie-stark); background: #fff; color: var(--text); -webkit-appearance: none; appearance: none;
+    -webkit-user-select: text; user-select: text; min-height: 46px;
+  }
+  .feld select { background-image: linear-gradient(45deg, transparent 50%, #888 50%), linear-gradient(135deg, #888 50%, transparent 50%);
+    background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%; background-size: 6px 6px; background-repeat: no-repeat; padding-right: 36px; }
+  .zeile { display: flex; gap: 12px; }
+  .zeile .feld { flex: 1; }
+  .schalter { display: flex; align-items: center; gap: 10px; font-size: 16px; margin: 2px 0 16px; min-height: 44px; }
+  .schalter input { width: 22px; height: 22px; }
+  .aktionen { display: flex; gap: 10px; margin-top: 8px; }
+  .aktionen .platz { flex: 1; }
+  .details { font-size: 17px; line-height: 1.5; margin-bottom: 14px; }
+  .details .hinweis { background: var(--grund); border-radius: 10px; padding: 10px 12px; font-size: 15px; color: var(--text-leise); margin-top: 10px; }
+  .konflikte { margin: 0 0 16px; padding-left: 20px; font-size: 15px; }
+
+  /* Suche */
+  .schleier.oben { align-items: flex-start; padding-top: 40px; }
+  .such-karte { max-width: 760px; display: flex; flex-direction: column; max-height: calc(100vh - 80px); padding: 16px; }
+  .suchzeile { display: flex; gap: 10px; }
+  .suchzeile input {
+    flex: 1; font: inherit; font-size: 18px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--linie-stark);
+    -webkit-appearance: none; appearance: none; -webkit-user-select: text; user-select: text; min-height: 48px;
+  }
+  .such-info { color: var(--text-leise); font-size: 14px; margin: 10px 2px 6px; min-height: 18px; }
+  .such-liste { overflow-y: auto; -webkit-overflow-scrolling: touch; margin: 0 -4px; padding: 0 4px; }
+  .such-liste h3 { font-size: 15px; color: var(--text-leise); margin: 14px 0 6px; font-weight: 600; }
+  .such-liste h3.vergangen { opacity: .6; }
+  .such-liste mark { background: #fff1a8; color: inherit; border-radius: 3px; padding: 0 1px; }
+  #suchen { color: var(--text); }
+
+  /* Admin */
+  .admin-karte { max-width: 880px; max-height: calc(100vh - 80px); display: flex; flex-direction: column; }
+  .admin-karte h3 { font-size: 15px; color: var(--text-leise); margin: 16px 0 8px; }
+  .admin-karte h3 small { font-weight: 400; margin-left: 8px; }
+  .admin-tabelle { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .admin-tabelle th { text-align: left; font-size: 13px; color: var(--text-leise); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--linie); }
+  .admin-tabelle td { padding: 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
+  .admin-tabelle td small { color: var(--text-leise); }
+  .admin-tabelle tr.inaktiv td { color: var(--text-leise); }
+  .status-punkt { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #c9ccd4; margin-right: 8px; vertical-align: middle; }
+  .status-punkt.an { background: #1f9d55; }
+  #admin-protokoll {
+    flex: 1; min-height: 140px; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 10px;
+    background: #1d2129; color: #d7dbe3; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap;
+    -webkit-user-select: text; user-select: text;
+  }
+
+  /* PIN */
+  .pin-karte { max-width: 340px; text-align: center; }
+  .pin-punkte { display: flex; justify-content: center; gap: 14px; margin: 14px 0 18px; min-height: 16px; }
+  .pin-punkte i { width: 14px; height: 14px; border-radius: 50%; background: var(--text); }
+  .pin-fehler { color: var(--gefahr); min-height: 20px; font-size: 15px; margin-bottom: 6px; }
+  .tastatur { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .tastatur button {
+    height: 64px; border-radius: 32px; background: var(--grund); font-size: 26px; font-weight: 500;
+  }
+  .tastatur button:active { background: var(--linie-stark); }
+
+  /* Meldung */
+  #meldung {
+    position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 30px); opacity: 0;
+    background: var(--text); color: #fff; padding: 12px 20px; border-radius: 12px; font-size: 16px;
+    transition: .25s; z-index: 80; pointer-events: none; max-width: 80%;
+  }
+  #meldung.zeigen { transform: translate(-50%, 0); opacity: 1; }
+  #meldung.fehler { background: var(--gefahr); }
+
+  /* Nachtruhe */
+  #nacht {
+    position: fixed; inset: 0; background: #000; color: #555; z-index: 90; display: none;
+    flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  }
+  #nacht.offen { display: flex; }
+  #nacht b { font-size: 96px; font-weight: 300; color: #777; font-variant-numeric: tabular-nums; }
+  #nacht span { font-size: 18px; }
+
+  @media (max-width: 900px) {
+    .leiste { flex-wrap: wrap; }
+    .nav { order: 3; flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+  <header class="leiste">
+    <div class="segmente" id="kalender"></div>
+    <div class="nav">
+      <button class="rund" id="zurueck" aria-label="Vorige Woche">‹</button>
+      <button class="knopf" id="heute">Heute</button>
+      <button class="rund" id="vor" aria-label="Nächste Woche">›</button>
+      <div id="titel"></div>
+    </div>
+    <button class="rund" id="suchen" aria-label="Suchen">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+    </button>
+    <div class="segmente" id="ansicht"></div>
+    <div class="rechts">
+      <div id="status"></div>
+      <div id="uhr"></div>
+      <button class="knopf primaer" id="neu">+ Termin</button>
+    </div>
+  </header>
+  <nav class="raeume" id="raeume"></nav>
+  <main id="raster"></main>
+
+  <!-- Termin ansehen -->
+  <div class="schleier" id="dlg-info">
+    <div class="karte">
+      <h2 id="info-titel"></h2>
+      <p class="unter" id="info-zeit"></p>
+      <div class="details" id="info-details"></div>
+      <div class="aktionen">
+        <button class="knopf gefahr" id="info-loeschen">Löschen</button>
+        <div class="platz"></div>
+        <button class="knopf" data-zu>Schließen</button>
+        <button class="knopf primaer" id="info-bearbeiten">Bearbeiten</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Termin eintragen / bearbeiten -->
+  <div class="schleier" id="dlg-form">
+    <form class="karte" id="form" autocomplete="off">
+      <h2 id="form-ueberschrift">Neuer Termin</h2>
+      <p class="unter" id="form-kalender"></p>
+      <label class="feld"><span>Titel</span><input id="f-titel" maxlength="200" required></label>
+      <label class="feld" id="f-raum-feld"><span id="f-raum-name">Raum</span><select id="f-raum"></select></label>
+      <label class="schalter"><input type="checkbox" id="f-ganztags"> ganztägig</label>
+      <div class="zeile">
+        <label class="feld"><span>Datum</span><input type="date" id="f-datum" required></label>
+        <label class="feld" id="f-bisdatum-feld"><span>bis Datum</span><input type="date" id="f-bisdatum"></label>
+      </div>
+      <div class="zeile" id="f-zeiten">
+        <label class="feld"><span>von</span><input type="time" id="f-von" step="900"></label>
+        <label class="feld"><span>bis</span><input type="time" id="f-bis" step="900"></label>
+      </div>
+      <div class="aktionen">
+        <div class="platz"></div>
+        <button type="button" class="knopf" data-zu>Abbrechen</button>
+        <button type="submit" class="knopf primaer" id="f-speichern">Speichern</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Rückfrage -->
+  <!-- Suche -->
+  <div class="schleier oben" id="dlg-suche">
+    <div class="karte such-karte">
+      <div class="suchzeile">
+        <input id="such-feld" type="search" placeholder="Termin suchen – Titel, Ort, Raum …" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+        <button class="knopf" data-zu>Schließen</button>
+      </div>
+      <div class="such-info" id="such-info"></div>
+      <div class="such-liste" id="such-liste"></div>
+    </div>
+  </div>
+
+  <!-- Admin -->
+  <div class="schleier oben" id="dlg-admin">
+    <div class="karte admin-karte">
+      <h2>Admin</h2>
+      <h3>Geräte</h3>
+      <div id="admin-geraete"></div>
+      <h3>Protokoll <small id="admin-datei"></small></h3>
+      <pre id="admin-protokoll"></pre>
+      <div class="aktionen">
+        <button class="knopf" id="admin-neustart">Webserver neu starten</button>
+        <div class="platz"></div>
+        <button class="knopf" id="admin-neu">Aktualisieren</button>
+        <button class="knopf primaer" data-zu>Schließen</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="schleier" id="dlg-frage">
+    <div class="karte">
+      <h2 id="frage-titel"></h2>
+      <p class="unter" id="frage-text"></p>
+      <ul class="konflikte" id="frage-liste"></ul>
+      <div class="aktionen">
+        <div class="platz"></div>
+        <button class="knopf" id="frage-nein">Abbrechen</button>
+        <button class="knopf primaer" id="frage-ja">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN -->
+  <div class="schleier" id="dlg-pin">
+    <div class="karte pin-karte">
+      <h2>PIN eingeben</h2>
+      <p class="unter">zum Speichern oder Löschen</p>
+      <div class="pin-punkte" id="pin-punkte"></div>
+      <div class="pin-fehler" id="pin-fehler"></div>
+      <div class="tastatur" id="tastatur"></div>
+    </div>
+  </div>
+
+  <div id="meldung"></div>
+  <div id="nacht"><b id="nacht-uhr"></b><span>Nachtruhe – antippen zum Anzeigen</span></div>
+
+<script>
+"use strict";
+const FARBEN = ["#2f6fdf", "#1f9d55", "#e08a00", "#8b5cf6", "#d9364a", "#0ea5b7", "#c2410c", "#64748b"];
+const HELL   = ["#e6efff", "#e2f5ea", "#fff1d9", "#efe8ff", "#fde6ea", "#ddf5f8", "#fde9df", "#eef1f5"];
+const GRAU = ["#8a909c", "#eef0f3"];
+const WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const MONATE = ["Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"];
+const PIN_GUELTIG_MS = 2 * 60 * 1000;
+
+const $ = (id) => document.getElementById(id);
+const z = {                       // Zustand
+  start: null, kal: 0, raum: 0, montag: null, woche: null, ansicht: "raster", nurGlocke: false,
+  pin: "", pinZeit: 0, letzteBeruehrung: Date.now(), nachtAusBis: 0,
+};
+
+// ---------- Hilfen ----------
+function el(tag, attrs, ...kinder) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v;
+    else if (k === "style") Object.assign(e.style, v);
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kinder.flat()) if (k != null) e.append(k.nodeType ? k : String(k));
+  return e;
+}
+const datum = (s) => { const [j, m, t] = s.split("-").map(Number); return new Date(j, m - 1, t); };
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const plusTage = (s, n) => { const d = datum(s); d.setDate(d.getDate() + n); return iso(d); };
+const hhmm = (min) => `${String(Math.floor(min / 60) % 24).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+const kurzDatum = (s) => { const d = datum(s); return `${WT[(d.getDay() + 6) % 7]} ${d.getDate()}.${d.getMonth() + 1}.`; };
+function kw(s) {
+  const d = datum(s); d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7));
+  const w1 = new Date(d.getFullYear(), 0, 4);
+  return 1 + Math.round(((d - w1) / 864e5 - 3 + ((w1.getDay() + 6) % 7)) / 7);
+}
+function art(name) {
+  const n = (name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!n || n === "alle" || n.startsWith("alle ")) return "alle";
+  if (n === "ohne" || n.startsWith("ohne ") || n === "ohne kategorie") return "ohne";
+  return "raum";
+}
+function hell(hex) {            // kraeftige Farbe -> sehr heller Hintergrund
+  const n = parseInt(hex.slice(1), 16), m = (c) => Math.round(c + (255 - c) * 0.86);
+  return `rgb(${m(n >> 16)}, ${m((n >> 8) & 255)}, ${m(n & 255)})`;
+}
+function farbe(raum) {
+  const w = z.woche;
+  if (w && w.farben && w.farben[raum]) return [w.farben[raum], hell(w.farben[raum])];
+  const i = w ? w.normale.indexOf(raum) : -1;
+  return i < 0 ? GRAU : [FARBEN[i % FARBEN.length], HELL[i % HELL.length]];
+}
+
+let meldungTimer;
+function meldung(text, fehler) {
+  const m = $("meldung");
+  m.textContent = text; m.className = "zeigen" + (fehler ? " fehler" : "");
+  clearTimeout(meldungTimer);
+  meldungTimer = setTimeout(() => (m.className = fehler ? "fehler" : ""), fehler ? 5000 : 2500);
+}
+function oeffne(id) { $(id).classList.add("offen"); }
+function schliesse(id) { $(id).classList.remove("offen"); }
+function dialogOffen() { return [...document.querySelectorAll(".schleier")].some((d) => d.classList.contains("offen")); }
+document.querySelectorAll("[data-zu]").forEach((b) => b.addEventListener("click", () => schliesse(b.closest(".schleier").id)));
+
+// Geraetename: einmal per Link ?geraet=iPad-Flur setzen, wird dann im Browser gemerkt
+const GERAET = (() => {
+  let n = new URLSearchParams(location.search).get("geraet") || "";
+  try { if (n) localStorage.setItem("geraet", n); else n = localStorage.getItem("geraet") || ""; } catch (e) {}
+  return n.slice(0, 40);
+})();
+
+const START = `/api/start?geraet=${encodeURIComponent(GERAET)}`;
+function kalInfo() { return z.start.kalender.find((k) => k.nr === z.kal) || z.start.kalender[0]; }
+
+async function api(pfad, daten) {
+  if (daten) daten = { ...daten, geraet: GERAET };
+  const opt = daten ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(daten) } : {};
+  let r;
+  try { r = await fetch(pfad, opt); }
+  catch (e) { throw { status: 0, fehler: "Keine Verbindung zum Raumplan-Pi." }; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw { status: r.status, ...j };
+  return j;
+}
+
+// ---------- Laden & Zeichnen ----------
+async function lade() {
+  try {
+    const raumJetzt = z.woche && z.wocheKal === z.kal ? z.woche.eintraege[z.raum % z.woche.eintraege.length] || "" : "";
+    z.woche = await api(`/api/woche?kal=${z.kal}&montag=${z.montag}&raum=${encodeURIComponent(raumJetzt)}&geraet=${encodeURIComponent(GERAET)}`);
+    z.wocheKal = z.kal;
+    zeichne();
+  } catch (e) {
+    $("status").textContent = e.fehler || "Fehler beim Laden";
+    $("status").className = "fehler";
+  }
+}
+
+function sichtbar() {
+  const w = z.woche, raum = w.eintraege[z.raum % w.eintraege.length], a = art(raum);
+  return w.termine.filter((t) =>
+    a === "alle" ? true : a === "ohne" ? (w.normale.length ? t.zu.length === 0 : t.kategorien.length === 0) : t.zu.includes(raum));
+}
+
+function zeichneKopf() {
+  $("kalender").replaceChildren(...z.start.kalender.map((k) =>
+    el("button", { class: k.nr === z.kal ? "an" : "", onclick: () => { z.kal = k.nr; z.raum = 0; lade(); } }, k.titel)));
+  const w = z.woche;
+  $("raeume").replaceChildren(...[...w.eintraege.map((r, i) => {
+    const a = art(r);
+    const punkt = a === "raum" ? el("span", { class: "punkt", style: { background: farbe(r)[0] } }) : null;
+    return el("button", { class: i === z.raum % w.eintraege.length ? "an" : "", onclick: () => { z.raum = i; zeichne(); lade(); } }, punkt, r);
+  }),
+    z.ansicht === "liste" ? el("button", { class: "filter rechtsbuendig" + (z.nurGlocke ? " an" : ""),
+      onclick: () => { z.nurGlocke = !z.nurGlocke; zeichne(); } }, "🔔 nur Erinnerungen") : null,
+  ].filter(Boolean));
+  $("ansicht").replaceChildren(
+    el("button", { class: z.ansicht === "raster" ? "an" : "", onclick: () => { z.ansicht = "raster"; zeichne(); } }, "Raster"),
+    el("button", { class: z.ansicht === "liste" ? "an" : "", onclick: () => { z.ansicht = "liste"; zeichne(); } }, "Liste"));
+  $("status").className = w.fehler ? "fehler" : "";
+  $("status").textContent = w.fehler ? `Keine Verbindung zur Nextcloud\nDaten von ${w.stand}` : "";
+  $("neu").style.display = w.bearbeitbar ? "" : "none";
+}
+
+const MONATE_KURZ = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
+function zeichneTitel(tage) {
+  // oben nur der Monat; liegt die Woche in zwei Monaten: "Nov./Dez. 2026" bzw. "Dez. 2026/Jan. 2027"
+  const m1 = datum(tage[0]), m2 = datum(tage[tage.length - 1]);
+  let text;
+  if (m1.getMonth() === m2.getMonth()) text = `${MONATE[m1.getMonth()]} ${m1.getFullYear()}`;
+  else if (m1.getFullYear() === m2.getFullYear()) text = `${MONATE_KURZ[m1.getMonth()]}/${MONATE_KURZ[m2.getMonth()]} ${m2.getFullYear()}`;
+  else text = `${MONATE_KURZ[m1.getMonth()]} ${m1.getFullYear()}/${MONATE_KURZ[m2.getMonth()]} ${m2.getFullYear()}`;
+  $("titel").replaceChildren(text);
+}
+
+function zeichne() {
+  zeichneKopf();
+  if (z.ansicht === "liste") return zeichneListe();
+  const w = z.woche, liste = sichtbar();
+  const raumName = w.eintraege[z.raum % w.eintraege.length];
+  const alleAnsicht = art(raumName) !== "raum";
+
+  // Tage: Mo-Fr immer, Sa/So nur mit Terminen
+  const tage = [];
+  for (let i = 0; i < 7; i++) {
+    const tag = plusTage(w.montag, i);
+    if (i < 5 || liste.some((t) => t.stuecke.some((s) => s.tag === tag))) tage.push(tag);
+  }
+  // Zeitbereich
+  let von = z.start.start_stunde * 60, bis = z.start.ende_stunde * 60;
+  for (const t of liste) for (const s of t.stuecke) if (!s.ganztags && tage.includes(s.tag)) {
+    von = Math.min(von, Math.floor(s.von / 60) * 60); bis = Math.max(bis, Math.ceil(s.bis / 60) * 60);
+  }
+  const spalten = `56px repeat(${tage.length}, minmax(0, 1fr))`;
+  zeichneTitel(tage);
+  const raster = $("raster");
+
+  const kopf = el("div", { class: "kopf", style: { gridTemplateColumns: spalten } },
+    el("div", { class: "kw" }, "KW", el("b", {}, kw(w.montag))),
+    tage.map((tag) => {
+      const d = datum(tag);
+      return el("div", { class: tag === w.heute ? "heute" : "" }, WT[(d.getDay() + 6) % 7], " ", el("b", {}, d.getDate() + "."));
+    }));
+
+  // Ganztägige Termine
+  const ganzListe = tage.map((tag) => liste.filter((t) => t.stuecke.some((s) => s.tag === tag && s.ganztags)));
+  const ganz = ganzListe.some((l) => l.length)
+    ? el("div", { class: "ganz", style: { gridTemplateColumns: spalten } }, el("div", {}, "ganztägig"),
+        ganzListe.map((l) => el("div", {}, l.map((t) => terminKnopf(t, null, alleAnsicht)))))
+    : null;
+
+  const rumpf = el("div", { class: "rumpf", style: { gridTemplateColumns: spalten } });
+  raster.replaceChildren(kopf, ganz || "", rumpf);
+  const hoehe = rumpf.clientHeight, proMin = hoehe / (bis - von);
+
+  const stunden = el("div", { class: "stunden" });
+  for (let m = von + 60; m < bis; m += 60) stunden.append(el("span", { style: { top: (m - von) * proMin + "px" } }, hhmm(m)));
+  rumpf.append(stunden);
+
+  const jetzt = new Date(), jetztMin = jetzt.getHours() * 60 + jetzt.getMinutes();
+  tage.forEach((tag) => {
+    const spalte = el("div", { class: "spalte" + (tag === w.heute ? " heute" : "") });
+    for (let m = von; m < bis; m += 30)
+      if (m > von) spalte.append(el("div", { class: "linie" + (m % 60 ? " halb" : ""), style: { top: (m - von) * proMin + "px" } }));
+    if (tag === w.heute && jetztMin >= von && jetztMin <= bis)
+      spalte.append(el("div", { class: "jetzt", style: { top: (jetztMin - von) * proMin + "px" } }));
+
+    // Termine mit Ueberschneidungen nebeneinander
+    const stuecke = [];
+    for (const t of liste) for (const s of t.stuecke) if (s.tag === tag && !s.ganztags) stuecke.push({ t, s });
+    stuecke.sort((a, b) => a.s.von - b.s.von || b.s.bis - a.s.bis);
+    let gruppe = [], gruppenEnde = -1;
+    const fertig = () => {
+      const enden = [];
+      for (const g of gruppe) {
+        let k = enden.findIndex((e) => e <= g.s.von);
+        if (k < 0) { k = enden.length; enden.push(0); }
+        enden[k] = g.s.bis; g.k = k;
+      }
+      for (const g of gruppe) g.n = enden.length;
+      gruppe = [];
+    };
+    for (const st of stuecke) {
+      if (st.s.von >= gruppenEnde) fertig();
+      gruppe.push(st); gruppenEnde = Math.max(gruppenEnde, st.s.bis);
+    }
+    fertig();
+    for (const st of stuecke) {
+      const top = (Math.max(st.s.von, von) - von) * proMin;
+      const h = Math.max((Math.min(st.s.bis, bis) - Math.max(st.s.von, von)) * proMin - 2, 22);
+      const b = terminKnopf(st.t, st.s, alleAnsicht, h < 38);
+      Object.assign(b.style, {
+        top: top + 1 + "px", height: h + "px",
+        left: `calc(${(100 / st.n) * st.k}% + 3px)`, width: `calc(${100 / st.n}% - 6px)`,
+      });
+      spalte.append(b);
+    }
+    // Antippen einer freien Stelle -> neuer Termin
+    spalte.addEventListener("click", (e) => {
+      if (e.target !== spalte || !w.bearbeitbar) return;
+      const min = von + Math.floor((e.offsetY / proMin) / 30) * 30;
+      neuerTermin(tag, min);
+    });
+    rumpf.append(spalte);
+  });
+
+  if (!liste.length) {
+    rumpf.append(el("div", { class: "leer", style: { position: "absolute", inset: "0", pointerEvents: "none" } },
+      "Diese Woche ist hier nichts eingetragen."));
+  }
+}
+
+function terminKnopf(t, s, alleAnsicht, flach) {
+  const r = t.zu[0];
+  const [f, h] = r ? farbe(r) : GRAU;
+  const zeit = s ? `${hhmm(s.von)}–${hhmm(s.bis)}` : "";
+  const raumText = alleAnsicht && t.zu.length ? t.zu.join(", ") : "";
+  const b = el("button", { class: "termin" + (flach ? " flach" : ""),
+                           onclick: (e) => { e.stopPropagation(); zeigeTermin(t); } },
+    t.serie ? el("span", { class: "serie", title: "Serientermin" }, "↻") : null,
+    t.erinnerung ? el("span", { class: "glocke", title: "Erinnerung" }, "🔔") : null,
+    zeit && !flach ? el("span", { class: "zeit" }, zeit) : null,
+    el("span", { class: "t" }, t.titel),
+    raumText ? el("span", { class: "r" }, raumText) : null);
+  b.style.setProperty("--farbe", f); b.style.setProperty("--hell", h);
+  return b;
+}
+
+// ---------- Termin ansehen ----------
+function zeitText(t) {
+  if (t.ganztags) return t.datum === t.bis_datum ? `${kurzDatum(t.datum)} · ganztägig` : `${kurzDatum(t.datum)} – ${kurzDatum(t.bis_datum)} · ganztägig`;
+  return t.datum === t.bis_datum ? `${kurzDatum(t.datum)} · ${t.von}–${t.bis} Uhr` : `${kurzDatum(t.datum)} ${t.von} – ${kurzDatum(t.bis_datum)} ${t.bis} Uhr`;
+}
+function zeigeTermin(t) {
+  $("info-titel").textContent = t.titel;
+  $("info-zeit").textContent = zeitText(t);
+  const d = $("info-details");
+  d.replaceChildren();
+  if (t.zu.length) d.append(el("div", {}, el("b", {}, `${kalInfo().bezeichnung || "Raum"}: `), t.zu.join(", ")));
+  if (t.ort && !t.zu.includes(t.ort)) d.append(el("div", {}, el("b", {}, "Ort: "), t.ort));
+  const kannAendern = z.woche.bearbeitbar && !t.serie;
+  if (t.erinnerung || t.erinnerung_gemerkt) {
+    d.append(el("div", { style: { display: "flex", alignItems: "center", gap: "12px", marginTop: "6px" } },
+      el("span", {}, el("b", {}, "Erinnerung: "), t.erinnerung ? "🔔 an" : "🔕 aus"),
+      z.woche.bearbeitbar ? glockenSchalter(t, () => schliesse("dlg-info"), true) : null));
+  }
+  if (t.serie) d.append(el("div", { class: "hinweis" }, "↻ Serientermin – kann nur in der Nextcloud geändert werden. Die Erinnerung lässt sich hier für die ganze Serie schalten."));
+  $("info-bearbeiten").style.display = kannAendern ? "" : "none";
+  $("info-loeschen").style.display = kannAendern ? "" : "none";
+  $("info-bearbeiten").onclick = () => { schliesse("dlg-info"); formular(t); };
+  $("info-loeschen").onclick = () => loeschen(t);
+  oeffne("dlg-info");
+}
+
+// ---------- Liste & Erinnerungen ----------
+const WT_LANG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+function zeichneListe() {
+  const w = z.woche, raumName = w.eintraege[z.raum % w.eintraege.length];
+  const alleAnsicht = art(raumName) !== "raum";
+  let liste = sichtbar();
+  if (z.nurGlocke) liste = liste.filter((t) => t.erinnerung || t.erinnerung_gemerkt);
+  const tage = [];
+  for (let i = 0; i < 7; i++) tage.push(plusTage(w.montag, i));
+  zeichneTitel(tage.filter((tag, i) => i < 5 || liste.some((t) => t.stuecke.some((s) => s.tag === tag))));
+  const box = el("div", { class: "liste" }, el("div", { class: "liste-kw" }, `Kalenderwoche ${kw(w.montag)}`));
+  for (const tag of tage) {
+    const heute = liste.filter((t) => t.stuecke.some((s) => s.tag === tag));
+    if (!heute.length) continue;
+    const d = datum(tag);
+    box.append(el("h3", { class: tag === w.heute ? "heute" : "" },
+      `${WT_LANG[(d.getDay() + 6) % 7]}, ${d.getDate()}. ${MONATE[d.getMonth()]}` + (tag === w.heute ? " · heute" : "")));
+    heute.sort((a, b) => {
+      const sa = a.stuecke.find((s) => s.tag === tag), sb = b.stuecke.find((s) => s.tag === tag);
+      return (sa.ganztags ? -1 : sa.von) - (sb.ganztags ? -1 : sb.von);
+    });
+    for (const t of heute) {
+      const s = t.stuecke.find((x) => x.tag === tag);
+      const [f, h] = t.zu[0] ? farbe(t.zu[0]) : GRAU;
+      const zeile = el("div", { class: "eintrag", onclick: () => zeigeTermin(t) },
+        el("div", { class: "zeit" }, s.ganztags ? "ganztägig" : `${hhmm(s.von)}–${hhmm(s.bis)}`),
+        el("div", { class: "mitte" },
+          el("div", { class: "t" }, t.titel, t.serie ? "  ↻" : ""),
+          (alleAnsicht || t.ort) ? el("div", { class: "r" }, [alleAnsicht ? t.zu.join(", ") : "", t.ort && !t.zu.includes(t.ort) ? t.ort : ""].filter(Boolean).join(" · ")) : null),
+        (t.erinnerung || t.erinnerung_gemerkt) && w.bearbeitbar ? glockenSchalter(t) : null);
+      zeile.style.setProperty("--farbe", f); zeile.style.setProperty("--hell", h);
+      box.append(zeile);
+    }
+  }
+  if (!box.children.length)
+    box.append(el("div", { class: "leer", style: { height: "60%" } },
+      z.nurGlocke ? "Diese Woche gibt es hier keine Termine mit Erinnerung." : "Diese Woche ist hier nichts eingetragen."));
+  $("raster").replaceChildren(box);
+}
+
+function glockenSchalter(t, danach, alsAktion) {
+  const text = alsAktion ? (t.erinnerung ? "ausschalten" : "einschalten") : (t.erinnerung ? "🔔 an" : "🔕 aus");
+  return el("button", { class: "glockenschalter" + (t.erinnerung && !alsAktion ? " an" : ""),
+    onclick: (e) => { e.stopPropagation(); erinnerungSchalten(t, !t.erinnerung, danach); } }, text);
+}
+
+async function erinnerungSchalten(t, an, danach) {
+  if (t.serie && !(await frage(an ? "Erinnerung einschalten?" : "Erinnerung ausschalten?",
+      `„${t.titel}“ ist ein Serientermin. Die Änderung gilt für alle Termine dieser Serie.`, [], an ? "Einschalten" : "Ausschalten"))) return;
+  await mitPin(async () => {
+    await api("/api/erinnerung", { kal: z.kal, uid: t.uid, an, pin: z.pin });
+    if (danach) danach();
+    meldung(an ? "Erinnerung eingeschaltet" : "Erinnerung ausgeschaltet");
+    await lade();
+  });
+}
+
+// ---------- Formular ----------
+function neuerTermin(tag, min) {
+  const heute = z.woche.heute;
+  if (!tag) tag = (heute >= z.woche.montag && heute <= plusTage(z.woche.montag, 6)) ? heute : z.woche.montag;
+  if (min == null) {
+    const n = new Date(); min = tag === heute ? Math.min(Math.ceil((n.getHours() * 60 + n.getMinutes()) / 30) * 30, 22 * 60) : 9 * 60;
+  }
+  formular({ uid: "", titel: "", datum: tag, bis_datum: tag, von: hhmm(min), bis: hhmm(Math.min(min + 60, 23 * 60 + 45)),
+             ganztags: false, zu: [] });
+}
+function formular(t) {
+  const w = z.woche;
+  const kal = kalInfo();
+  $("form-ueberschrift").textContent = t.uid ? "Termin bearbeiten" : "Neuer Termin";
+  $("form-kalender").textContent = kal.titel;
+  $("f-raum-name").textContent = kal.bezeichnung || "Raum";
+  $("f-titel").value = t.titel;
+  const aktuell = w.eintraege[z.raum % w.eintraege.length];
+  const vorwahl = t.zu[0] || (art(aktuell) === "raum" ? aktuell : "");
+  $("f-raum-feld").style.display = w.normale.length ? "" : "none";
+  $("f-raum").replaceChildren(
+    el("option", { value: "", disabled: true, selected: !vorwahl }, "bitte wählen …"),
+    ...w.normale.map((r) => el("option", { value: r, selected: r === vorwahl }, r)));
+  $("f-ganztags").checked = t.ganztags;
+  $("f-datum").value = t.datum;
+  $("f-bisdatum").value = t.bis_datum || t.datum;
+  $("f-von").value = t.von || "09:00";
+  $("f-bis").value = t.bis || "10:00";
+  ganztagsUmschalten();
+  $("form").dataset.uid = t.uid || "";
+  oeffne("dlg-form");
+}
+function ganztagsUmschalten() {
+  const g = $("f-ganztags").checked;
+  $("f-zeiten").style.display = g ? "none" : "";
+  $("f-bisdatum-feld").style.display = g || $("f-bisdatum").value !== $("f-datum").value ? "" : "none";
+}
+$("f-ganztags").addEventListener("change", ganztagsUmschalten);
+$("f-datum").addEventListener("change", () => {
+  if ($("f-bisdatum").value < $("f-datum").value || $("f-bisdatum-feld").style.display === "none") $("f-bisdatum").value = $("f-datum").value;
+});
+$("f-von").addEventListener("change", () => {
+  if ($("f-bis").value <= $("f-von").value) {
+    const [h, m] = $("f-von").value.split(":").map(Number);
+    $("f-bis").value = hhmm(Math.min(h * 60 + m + 60, 23 * 60 + 45));
+  }
+});
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const daten = {
+    kal: z.kal, uid: $("form").dataset.uid, titel: $("f-titel").value.trim(), raum: $("f-raum").value,
+    ganztags: $("f-ganztags").checked, datum: $("f-datum").value, bis_datum: $("f-bisdatum").value || $("f-datum").value,
+    von: $("f-von").value, bis: $("f-bis").value,
+  };
+  if (!daten.titel) return meldung("Bitte einen Titel eingeben.", true);
+  if (z.woche.normale.length && !daten.raum) return meldung(`Bitte bei „${kalInfo().bezeichnung || "Raum"}“ eine Auswahl treffen.`, true);
+  await mitPin(async () => {
+    try {
+      await sende("/api/termin", daten);
+    } catch (f) {
+      if (f.status === 409 && f.konflikte) {
+        if (await frage(`${kalInfo().bezeichnung || "Raum"} schon belegt`, f.fehler, f.konflikte, "Trotzdem speichern")) {
+          await sende("/api/termin", { ...daten, trotzdem: true });
+        } else return;
+      } else throw f;
+    }
+    schliesse("dlg-form");
+    meldung(daten.uid ? "Termin geändert" : "Termin eingetragen");
+    if (daten.datum < z.woche.montag || daten.datum > plusTage(z.woche.montag, 6)) z.montag = montagVon(daten.datum);
+    await lade();
+  });
+});
+
+async function loeschen(t) {
+  if (!(await frage("Termin löschen?", `„${t.titel}“ · ${zeitText(t)}`, [], "Löschen"))) return;
+  await mitPin(async () => {
+    await sende("/api/loeschen", { kal: z.kal, uid: t.uid });
+    schliesse("dlg-info");
+    meldung("Termin gelöscht");
+    await lade();
+  });
+}
+
+function montagVon(s) { const d = datum(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return iso(d); }
+
+async function sende(pfad, daten) {
+  const knopf = $("f-speichern");
+  knopf.disabled = true;
+  try { return await api(pfad, { ...daten, pin: z.pin }); }
+  finally { knopf.disabled = false; }
+}
+
+// ---------- Rückfrage ----------
+function frage(titel, text, liste, ja) {
+  return new Promise((ok) => {
+    $("frage-titel").textContent = titel;
+    $("frage-text").textContent = text;
+    $("frage-liste").replaceChildren(...(liste || []).map((x) => el("li", {}, x)));
+    $("frage-ja").textContent = ja || "OK";
+    const fertig = (wert) => { schliesse("dlg-frage"); ok(wert); };
+    $("frage-ja").onclick = () => fertig(true);
+    $("frage-nein").onclick = () => fertig(false);
+    oeffne("dlg-frage");
+  });
+}
+
+// ---------- PIN ----------
+let pinEingabe = "", pinWeiter = null;
+function pinGueltig() { return !z.start.pin_noetig || (z.pin && Date.now() - z.pinZeit < PIN_GUELTIG_MS); }
+async function mitPin(aktion) {
+  const ausfuehren = async () => {
+    try { await aktion(); z.pinZeit = Date.now(); }
+    catch (f) {
+      if (f.status === 403 && f.fehler === "PIN falsch") { z.pin = ""; return pinFragen(ausfuehren); }
+      meldung(f.fehler || "Speichern fehlgeschlagen", true);
+    }
+  };
+  if (pinGueltig()) return ausfuehren();
+  pinFragen(ausfuehren);
+}
+function pinFragen(weiter) {
+  pinEingabe = ""; pinWeiter = weiter;
+  $("pin-fehler").textContent = "";
+  pinPunkte(); oeffne("dlg-pin");
+}
+function pinPunkte() { $("pin-punkte").replaceChildren(...[...pinEingabe].map(() => el("i"))); }
+$("tastatur").replaceChildren(...["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map((k) =>
+  el("button", { onclick: () => pinTaste(k) }, k)));
+async function pinTaste(k) {
+  if (k === "✕") { schliesse("dlg-pin"); pinEingabe = ""; return; }
+  if (k === "⌫") { pinEingabe = pinEingabe.slice(0, -1); pinPunkte(); return; }
+  if (pinEingabe.length >= 8) return;
+  pinEingabe += k; pinPunkte();
+  if (pinEingabe.length >= z.start.pin_laenge) {
+    try {
+      await api("/api/pin", { pin: pinEingabe });
+      z.pin = pinEingabe; z.pinZeit = Date.now();
+      schliesse("dlg-pin");
+      const w = pinWeiter; pinWeiter = null; if (w) w();
+    } catch (f) {
+      $("pin-fehler").textContent = f.fehler || "PIN falsch";
+      pinEingabe = ""; pinPunkte();
+    }
+  }
+}
+
+// ---------- Navigation ----------
+$("zurueck").onclick = () => { z.montag = plusTage(z.montag, -7); lade(); };
+$("vor").onclick = () => { z.montag = plusTage(z.montag, 7); lade(); };
+$("heute").onclick = () => { z.montag = z.start.montag; lade(); };
+$("neu").onclick = () => neuerTermin();
+
+// ---------- Automatik: Uhr, Aktualisieren, Rückkehr, Nachtruhe ----------
+function inNachtruhe() {
+  const n = z.start.nachtruhe; if (!n) return false;
+  const h = new Date().getHours();
+  return n[0] < n[1] ? h >= n[0] && h < n[1] : h >= n[0] || h < n[1];
+}
+function uhr() {
+  const n = new Date(), t = `${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`;
+  $("uhr").textContent = t; $("nacht-uhr").textContent = t;
+  $("nacht").classList.toggle("offen", inNachtruhe() && Date.now() > z.nachtAusBis);
+}
+$("nacht").addEventListener("click", () => { z.nachtAusBis = Date.now() + 5 * 60 * 1000; uhr(); });
+["pointerdown", "keydown"].forEach((ev) => document.addEventListener(ev, () => (z.letzteBeruehrung = Date.now()), true));
+
+async function zurStartansicht() {
+  const s = await api(START);
+  z.start = s;
+  z.kal = s.kalender[0].nr; z.raum = 0; z.montag = s.montag; z.ansicht = "raster"; z.nurGlocke = false;
+  if (z.woche) lade();
+  document.querySelectorAll(".schleier.offen").forEach((d) => d.classList.remove("offen"));
+}
+
+setInterval(uhr, 10 * 1000);
+
+// ---------- Suche ----------
+let suchTimer = null, suchNr = 0;
+$("suchen").onclick = () => {
+  oeffne("dlg-suche");
+  $("such-feld").placeholder = `Termin suchen – Titel, Ort, ${kalInfo().bezeichnung || "Raum"} …`;
+  setTimeout(() => $("such-feld").focus(), 50);
+  if (!$("such-feld").value) {
+    $("such-info").textContent = `Suche in „${kalInfo().titel}“`;
+    $("such-liste").replaceChildren();
+  }
+};
+$("such-feld").addEventListener("input", () => { clearTimeout(suchTimer); suchTimer = setTimeout(suchen, 450); });
+$("such-feld").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(suchTimer); suchen(); $("such-feld").blur(); } });
+
+function markiere(text, woerter) {
+  if (!woerter.length) return [text];
+  const muster = new RegExp("(" + woerter.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
+  return text.split(muster).map((teil, i) => (i % 2 ? el("mark", {}, teil) : teil));
+}
+
+async function suchen() {
+  const text = $("such-feld").value.trim();
+  const nr = ++suchNr;
+  if (text.length < 2) { $("such-info").textContent = "Bitte mindestens 2 Zeichen eingeben."; $("such-liste").replaceChildren(); return; }
+  $("such-info").textContent = "Suche läuft …";
+  let r;
+  try { r = await api(`/api/suche?kal=${z.kal}&q=${encodeURIComponent(text)}`); }
+  catch (f) { if (nr === suchNr) $("such-info").textContent = f.fehler || "Suche fehlgeschlagen"; return; }
+  if (nr !== suchNr) return;          // inzwischen weitergetippt
+  const woerter = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const zeitraum = `${kurzDatum(r.von)} ${datum(r.von).getFullYear()} – ${kurzDatum(r.bis)} ${datum(r.bis).getFullYear()}`;
+  $("such-info").textContent = r.anzahl
+    ? `${r.anzahl} ${r.anzahl === 1 ? "Treffer" : "Treffer"} in „${kalInfo().titel}“ (${zeitraum})` + (r.gekuerzt ? " – nur die ersten 300 angezeigt" : "")
+    : `Nichts gefunden in „${kalInfo().titel}“ (${zeitraum})`;
+  const liste = $("such-liste"); liste.replaceChildren();
+  let letzterTag = "";
+  for (const t of r.treffer) {
+    if (t.datum !== letzterTag) {
+      letzterTag = t.datum;
+      const d = datum(t.datum);
+      liste.append(el("h3", { class: t.datum < r.heute ? "vergangen" : "" },
+        `${WT_LANG[(d.getDay() + 6) % 7]}, ${d.getDate()}. ${MONATE[d.getMonth()]} ${d.getFullYear()}` + (t.datum === r.heute ? " · heute" : "")));
+    }
+    const [f, h] = t.zu[0] ? farbeAusListe(t.zu[0]) : GRAU;
+    const zeile = el("div", { class: "eintrag", onclick: () => zumTermin(t) },
+      el("div", { class: "zeit" }, t.ganztags ? "ganztägig" : `${t.von}–${t.bis}`),
+      el("div", { class: "mitte" },
+        el("div", { class: "t" }, ...markiere(t.titel, woerter), t.serie ? "  ↻" : "", t.erinnerung ? "  🔔" : ""),
+        (t.zu.length || t.ort) ? el("div", { class: "r" }, ...markiere([t.zu.join(", "), t.ort && !t.zu.includes(t.ort) ? t.ort : ""].filter(Boolean).join(" · "), woerter)) : null));
+    zeile.style.setProperty("--farbe", f); zeile.style.setProperty("--hell", h);
+    liste.append(zeile);
+  }
+}
+
+function farbeAusListe(raum) {
+  // Farbe auch fuer Raeume, die in der aktuell geladenen Woche nicht vorkommen
+  return farbe(raum);
+}
+
+async function zumTermin(t) {
+  schliesse("dlg-suche");
+  z.montag = montagVon(t.datum);
+  await lade();
+  const w = z.woche;
+  const raumName = w.eintraege[z.raum % w.eintraege.length];
+  const passt = art(raumName) === "alle" || (art(raumName) === "raum" && t.zu.includes(raumName))
+             || (art(raumName) === "ohne" && !t.zu.length);
+  if (!passt) {
+    let i = t.zu.length ? w.eintraege.indexOf(t.zu[0]) : w.eintraege.findIndex((e) => art(e) === "ohne");
+    if (i < 0) i = w.eintraege.findIndex((e) => art(e) === "alle");
+    if (i >= 0) { z.raum = i; zeichne(); }
+  }
+  const aktuell = w.termine.find((x) => x.uid === t.uid && x.datum === t.datum) || t;
+  zeigeTermin(aktuell);
+}
+
+// ---------- Admin (Tipp auf die Uhr) ----------
+$("uhr").addEventListener("click", () => mitPin(adminLaden));
+async function adminLaden() {
+  const a = await api("/api/admin", { pin: z.pin });
+  z.pinZeit = Date.now();
+  const tabelle = el("table", { class: "admin-tabelle" },
+    el("tr", {}, el("th", {}, "Gerät"), el("th", {}, "zeigt gerade"), el("th", {}, "zuletzt"), el("th", {}, "seit")),
+    a.geraete.length ? a.geraete.map((g) => el("tr", { class: g.aktiv ? "" : "inaktiv" },
+      el("td", {}, el("span", { class: "status-punkt" + (g.aktiv ? " an" : "") }), g.name,
+         g.name !== g.ip ? el("small", {}, ` ${g.ip}`) : null, el("small", {}, ` · ${g.browser}`)),
+      el("td", {}, `${g.kalender}${g.raum ? " · " + g.raum : ""}`),
+      el("td", {}, g.vor_sek < 60 ? `vor ${g.vor_sek} s` : g.vor_sek < 3600 ? `vor ${Math.round(g.vor_sek / 60)} min` : `vor ${Math.round(g.vor_sek / 3600)} Std.`),
+      el("td", {}, g.aktiv ? (g.seit_min < 1 ? "gerade eben" : g.seit_min < 120 ? `${g.seit_min} min` : `${Math.round(g.seit_min / 60)} Std.`) : "–")))
+      : el("tr", {}, el("td", { colspan: "4" }, "Noch keine Geräte gesehen.")));
+  $("admin-geraete").replaceChildren(tabelle);
+  const pre = $("admin-protokoll");
+  pre.textContent = a.protokoll || "(noch keine Einträge)";
+  $("admin-datei").textContent = a.protokoll_datei ? `Datei: ${a.protokoll_datei} im Ordner des Webservers` : "";
+  oeffne("dlg-admin");
+  pre.scrollTop = pre.scrollHeight;
+}
+$("admin-neu").onclick = () => mitPin(adminLaden);
+$("admin-neustart").onclick = async () => {
+  if (!(await frage("Webserver neu starten?",
+      "Liest die config.ini neu ein und übernimmt neue Programmdateien. Dauert etwa 10 Sekunden.", [], "Neu starten"))) return;
+  await mitPin(async () => {
+    await api("/api/neustart", { pin: z.pin });
+    schliesse("dlg-admin");
+    meldung("Neustart läuft …");
+    $("raster").replaceChildren(el("div", { class: "leer" }, "Webserver startet neu …"));
+    await new Promise((r) => setTimeout(r, 2500));
+    const bis = Date.now() + 90 * 1000;
+    while (Date.now() < bis) {
+      try { await api("/api/start"); location.reload(); return; }
+      catch (e) { await new Promise((r) => setTimeout(r, 1500)); }
+    }
+    location.reload();
+  });
+};
+setInterval(async () => {
+  const still = Date.now() - z.letzteBeruehrung;
+  if (z.start.zurueck_min && still > z.start.zurueck_min * 60 * 1000) {
+    await zurStartansicht().catch(() => {});
+    z.letzteBeruehrung = Date.now();
+  }
+}, 60 * 1000);
+// Termine regelmaessig neu holen (Standard alle 30 Sekunden, einstellbar in der config.ini)
+function automatischLaden() {
+  if (!dialogOffen() && !document.hidden) lade();
+  setTimeout(automatischLaden, ((z.start && z.start.aktualisieren_sek) || 30) * 1000);
+}
+setTimeout(automatischLaden, 30 * 1000);
+// beim Zurueckholen des iPads aus dem Ruhezustand sofort aktualisieren
+document.addEventListener("visibilitychange", () => { if (!document.hidden && z.woche) lade(); });
+let breite = innerWidth;
+addEventListener("resize", () => { if (z.woche) zeichne(); breite = innerWidth; });
+
+(async function los() {
+  try {
+    z.start = await api(START);
+    z.kal = z.start.kalender[0].nr;
+    z.montag = z.start.montag;
+    uhr();
+    await lade();
+  } catch (e) {
+    $("raster").replaceChildren(el("div", { class: "leer" }, (e.fehler || "Fehler") + " – neuer Versuch in 30 Sekunden"));
+    setTimeout(los, 30000);
+  }
+})();
+</script>
+</body>
+</html>

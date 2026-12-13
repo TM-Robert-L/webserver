@@ -1,0 +1,159 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/lib/app.php';
+
+header('Content-Type: application/json; charset=utf-8');
+
+function antwort(array $d, int $code = 200): void
+{
+    http_response_code($code);
+    echo json_encode($d, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if (!eingeloggt()) {
+    antwort(['fehler' => 'Nicht angemeldet – bitte Seite neu laden.'], 401);
+}
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    antwort(['fehler' => 'POST erwartet'], 405);
+}
+csrf_check();
+session_write_close();   // Sitzung freigeben, damit parallele Anfragen nicht blockieren
+
+$aktion = $_POST['aktion'] ?? '';
+
+try {
+    switch ($aktion) {
+        case 'umschalten':
+            $feld = (string)$_POST['feld'];
+            if (!preg_match('/^(a[1-6]|versenden)$/', $feld)) {
+                antwort(['fehler' => 'Ungültiges Feld'], 400);
+            }
+            db()->prepare("UPDATE empfaenger SET $feld = ? WHERE id = ?")->execute([$_POST['wert'] === '1' ? 1 : 0, (int)$_POST['id']]);
+            $e = empfaenger_get((int)$_POST['id']);
+            antwort(['ok' => true, 'faellig' => $e ? ist_faellig($e) : false, 'naechste' => $e ? naechster_termin($e) : '']);
+
+        case 'vorschau':
+            $e = empfaenger_get((int)$_POST['id']);
+            if (!$e) {
+                antwort(['fehler' => 'Empfänger nicht gefunden'], 404);
+            }
+            $m = mail_bauen($e);
+            antwort([
+                'betreff' => $m['betreff'],
+                'von' => $m['absender'] ? ($m['absender']['name'] !== '' ? $m['absender']['name'] . ' <' . $m['absender']['email'] . '>' : $m['absender']['email']) : '(kein Absender)',
+                'an' => implode(', ', emails_of($e['email'])),
+                'anhaenge' => array_column($m['anhaenge'], 'name'),
+                'html' => html_fuer_vorschau($m['html']),
+            ]);
+
+        case 'live':   // Vorschau des (noch ungespeicherten) Textes auf der Seite „Mailtext“
+            $e = ['anrede' => 'Frau', 'ap' => 'Müller', 'absender' => 'TM', 'email' => ''] + array_fill_keys(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'], 0);
+            $alt = [];
+            foreach (['text', 'anrede_frau'] as $k) {
+                $alt[$k] = setting($k);
+            }
+            db()->beginTransaction();
+            setting_set('text', (string)($_POST['text'] ?? ''));
+            setting_set('anrede_frau', (string)($_POST['anrede_frau'] ?? $alt['anrede_frau']));
+            $m = mail_bauen($e);
+            db()->rollBack();
+            antwort(['html' => html_fuer_vorschau($m['html'])]);
+
+        case 'liste':
+            $modus = $_POST['modus'] === 'alle' ? 'alle' : 'faellig';
+            antwort(['ids' => array_column(empfaenger_liste($modus), 'id')]);
+
+        case 'senden':
+            $modus = $_POST['modus'] === 'alle' ? 'alle' : 'faellig';
+            $e = empfaenger_get((int)$_POST['id']);
+            if (!$e) {
+                antwort(['fehler' => 'Empfänger nicht gefunden']);
+            }
+            $lauf = preg_replace('/[^0-9a-f-]/', '', (string)($_POST['lauf'] ?? ''));
+            // prüft nochmal, ob fällig – verhindert doppelten Versand, wenn zwei Fenster offen sind
+            $r = versand_einzeln($e, $modus, $lauf);
+            if ($r['status'] === 'ok') {
+                antwort(['ok' => true, 'an' => $r['an']]);
+            }
+            if ($r['status'] === 'uebersprungen') {
+                antwort(['uebersprungen' => true, 'an' => $r['an']]);
+            }
+            antwort(['fehler' => $r['fehler'], 'an' => $r['an']]);
+
+        case 'lauf_start':
+            antwort(['lauf' => neuer_lauf()]);
+
+        case 'lauf_ende':
+            $lauf = preg_replace('/[^0-9a-f-]/', '', (string)($_POST['lauf'] ?? ''));
+            $erg = bericht_senden($lauf, 'von Hand gestartet');
+            antwort(['ok' => true, 'bericht' => $erg]);
+
+        case 'planen':
+            $zeit = str_replace('T', ' ', substr((string)($_POST['zeit'] ?? ''), 0, 16));
+            $modus = ($_POST['modus'] ?? '') === 'alle' ? 'alle' : 'faellig';
+            if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $zeit)) {
+                antwort(['fehler' => 'Bitte Datum und Uhrzeit angeben.']);
+            }
+            if ($zeit < date('Y-m-d H:i')) {
+                antwort(['fehler' => 'Der Zeitpunkt liegt in der Vergangenheit.']);
+            }
+            db()->prepare('INSERT INTO planung (zeit, modus, erstellt) VALUES (?,?,?)')->execute([$zeit, $modus, date('Y-m-d H:i:s')]);
+            antwort(['ok' => true]);
+
+        case 'plan_weg':
+            db()->prepare("UPDATE planung SET status = 'abgebrochen' WHERE id = ? AND status IN ('geplant','laeuft')")->execute([(int)$_POST['id']]);
+            antwort(['ok' => true]);
+
+        case 'bericht_schalter':
+            setting_set('bericht_an_absender', ($_POST['wert'] ?? '') === '1' ? '1' : '0');
+            antwort(['ok' => true]);
+
+        case 'test':
+            $e = empfaenger_get((int)$_POST['id']);
+            $an = trim((string)$_POST['an']);
+            if (!$e || !filter_var($an, FILTER_VALIDATE_EMAIL)) {
+                antwort(['fehler' => 'Bitte Empfänger und gültige Testadresse angeben.']);
+            }
+            try {
+                mail_senden($e, [$an]);
+                log_eintrag((int)$e['id'], $an, 'test', 'ok');
+                antwort(['ok' => true]);
+            } catch (Throwable $ex) {
+                log_eintrag((int)$e['id'], $an, 'test', 'fehler', $ex->getMessage());
+                antwort(['fehler' => $ex->getMessage()]);
+            }
+
+        case 'smtp_test':
+            $st = db()->prepare('SELECT * FROM absender WHERE id = ?');
+            $st->execute([(int)$_POST['id']]);
+            $a = $st->fetch();
+            if (!$a) {
+                antwort(['fehler' => 'Absender nicht gefunden']);
+            }
+            $smtp = new PHPMailer\PHPMailer\SMTP();
+            $smtp->Timeout = 15;
+            [$host0, $port, $sec] = smtp_absender($a);
+            if ($host0 === '' || $host0 === 'smtp.example.de') {
+                antwort(['fehler' => 'Bitte zuerst SMTP-Server eintragen und speichern.']);
+            }
+            $host = ($sec === 'ssl' ? 'ssl://' : '') . $host0;
+            if (!$smtp->connect($host, $port)) {
+                antwort(['fehler' => 'Server ' . $host0 . ':' . $port . ' nicht erreichbar.']);
+            }
+            $smtp->hello(gethostname() ?: 'localhost');
+            if ($sec === 'tls' && (!$smtp->startTLS() || !$smtp->hello(gethostname() ?: 'localhost'))) {
+                antwort(['fehler' => 'Verschlüsselung (STARTTLS) fehlgeschlagen.']);
+            }
+            $user = $a['smtp_user'] !== '' ? $a['smtp_user'] : $a['email'];
+            if (!$smtp->authenticate($user, $a['smtp_pass'])) {
+                $err = $smtp->getError();
+                antwort(['fehler' => 'Anmeldung abgelehnt – Benutzer oder Passwort prüfen. ' . ($err['detail'] ?? '')]);
+            }
+            $smtp->quit();
+            antwort(['ok' => true]);
+    }
+    antwort(['fehler' => 'Unbekannte Aktion'], 400);
+} catch (Throwable $ex) {
+    antwort(['fehler' => $ex->getMessage()], 500);
+}

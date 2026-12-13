@@ -1,0 +1,34 @@
+# Rundmail für QNAP Container Station (hinter dem Pförtner / Nginx Proxy Manager)
+# Container Station → Anwendungen → Erstellen → Name "rundmail" → diesen Inhalt einfügen.
+# Passwort und Mailserver werden in config.php bzw. auf der Website eingestellt.
+
+services:
+  rundmail:
+    image: php:8.3-apache
+    container_name: rundmail
+    hostname: rundmail
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Berlin
+      - RUNDMAIL_DATEN=/var/www/data
+    volumes:
+      - /share/Container/rundmail/app:/var/www/html:ro
+      - /share/Container/rundmail/data:/var/www/data
+      - /share/Container/rundmail/app/docker/php.ini:/usr/local/etc/php/conf.d/rundmail.ini:ro
+    dns:
+      - 192.168.178.1
+    # Datenordner beschreibbar machen, Zeitsteuerung (jede Minute) im Hintergrund starten, dann Webserver
+    command:
+      - bash
+      - -c
+      - |
+        mkdir -p /var/www/data && chown -R www-data:www-data /var/www/data
+        (while true; do su -s /bin/sh www-data -c "RUNDMAIL_DATEN=/var/www/data TZ=Europe/Berlin /usr/local/bin/php /var/www/html/cron.php"; sleep 60; done) &
+        exec apache2-foreground
+    networks:
+      - web
+
+networks:
+  web:
+    external: true
+    name: web
