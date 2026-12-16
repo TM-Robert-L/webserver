@@ -157,6 +157,29 @@ function migrate(PDO $pdo): void
         $pdo->prepare("INSERT OR IGNORE INTO settings (k, v) VALUES ('anrede_ersatz', ?)")->execute([$sonst !== '' ? $sonst : 'Hallo zusammen,']);
         $pdo->prepare("INSERT INTO settings (k, v) VALUES ('anrede_version', '2') ON CONFLICT(k) DO UPDATE SET v = '2'")->execute();
     }
+    // Mehrere User: Login je Absender, Anhänge/Planung je Absender
+    $absSp = array_column($pdo->query('PRAGMA table_info(absender)')->fetchAll(), 'name');
+    if (!in_array('login_hash', $absSp, true)) {
+        $pdo->exec("ALTER TABLE absender ADD COLUMN login_hash TEXT DEFAULT ''");
+        $pdo->exec("ALTER TABLE absender ADD COLUMN ist_admin INTEGER DEFAULT 0");
+    }
+    $erster = (string)($pdo->query('SELECT kuerzel FROM absender ORDER BY id LIMIT 1')->fetchColumn() ?: '');
+    if ($erster !== '') {
+        // Empfänger ohne (gültigen) Absender gehören zur Liste des ersten Absenders
+        $pdo->prepare("UPDATE empfaenger SET absender = ? WHERE trim(absender) = '' OR lower(absender) NOT IN (SELECT lower(kuerzel) FROM absender)")
+            ->execute([$erster]);
+    }
+    $pdo->exec("CREATE TABLE IF NOT EXISTS anhang (
+        absender TEXT NOT NULL, slot INTEGER NOT NULL, datei TEXT DEFAULT '', originalname TEXT DEFAULT '',
+        PRIMARY KEY (absender, slot)
+    )");
+    if ((int)$pdo->query('SELECT COUNT(*) FROM anhang')->fetchColumn() === 0) {
+        // bisherige gemeinsame Anhänge bekommt jeder Absender
+        foreach ($pdo->query('SELECT kuerzel FROM absender')->fetchAll(PDO::FETCH_COLUMN) as $k) {
+            $pdo->prepare("INSERT OR IGNORE INTO anhang (absender, slot, datei, originalname)
+                           SELECT ?, slot, datei, originalname FROM anhaenge WHERE datei <> ''")->execute([mb_strtolower($k)]);
+        }
+    }
     $pdo->exec("CREATE TABLE IF NOT EXISTS planung (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         zeit TEXT NOT NULL,            -- Y-m-d H:i
@@ -166,6 +189,10 @@ function migrate(PDO $pdo): void
         ergebnis TEXT DEFAULT '',
         erstellt TEXT
     )");
+    $plSp = array_column($pdo->query('PRAGMA table_info(planung)')->fetchAll(), 'name');
+    if (!in_array('absender', $plSp, true)) {
+        $pdo->exec("ALTER TABLE planung ADD COLUMN absender TEXT DEFAULT ''");   // '' = alle Listen (alte Einträge)
+    }
 }
 
 function install(PDO $pdo): void
@@ -351,9 +378,15 @@ function naechster_termin(array $e): string
     return datum_de((new DateTime($e['letzte']))->modify('+' . (int)$e['intervall'] . ' days')->format('Y-m-d'));
 }
 
-function empfaenger_liste(string $modus): array
+function empfaenger_liste(string $modus, ?string $kuerzel = null): array
 {
-    $alle = db()->query('SELECT * FROM empfaenger ORDER BY nr, id')->fetchAll();
+    if ($kuerzel !== null && $kuerzel !== '') {
+        $st = db()->prepare('SELECT * FROM empfaenger WHERE lower(absender) = lower(?) ORDER BY nr, id');
+        $st->execute([$kuerzel]);
+        $alle = $st->fetchAll();
+    } else {
+        $alle = db()->query('SELECT * FROM empfaenger ORDER BY nr, id')->fetchAll();
+    }
     return array_values(array_filter($alle, function ($e) use ($modus) {
         if ($modus === 'alle') {
             return $e['versenden'] && emails_of($e['email']);
@@ -380,9 +413,65 @@ function absender_get(string $kuerzel): ?array
     return $a ?: null;
 }
 
-function anhaenge(): array
+/** Die 6 Anhang-Plätze eines Absenders */
+function anhaenge(string $kuerzel): array
 {
-    return db()->query('SELECT * FROM anhaenge ORDER BY slot')->fetchAll();
+    $st = db()->prepare('SELECT * FROM anhang WHERE absender = ? ORDER BY slot');
+    $st->execute([mb_strtolower($kuerzel)]);
+    $da = [];
+    foreach ($st->fetchAll() as $a) {
+        $da[(int)$a['slot']] = $a;
+    }
+    $liste = [];
+    for ($i = 1; $i <= ANHANG_SLOTS; $i++) {
+        $liste[] = $da[$i] ?? ['absender' => mb_strtolower($kuerzel), 'slot' => $i, 'datei' => '', 'originalname' => ''];
+    }
+    return $liste;
+}
+
+function anhang_setzen(string $kuerzel, int $slot, string $datei, string $name): void
+{
+    db()->prepare('INSERT INTO anhang (absender, slot, datei, originalname) VALUES (?,?,?,?)
+                   ON CONFLICT(absender, slot) DO UPDATE SET datei = excluded.datei, originalname = excluded.originalname')
+        ->execute([mb_strtolower($kuerzel), $slot, $datei, $name]);
+}
+
+/** Entfernt einen Anhang; die Datei wird erst gelöscht, wenn kein anderer Absender sie noch nutzt */
+function anhang_loeschen(string $kuerzel, int $slot): void
+{
+    $st = db()->prepare('SELECT datei FROM anhang WHERE absender = ? AND slot = ?');
+    $st->execute([mb_strtolower($kuerzel), $slot]);
+    $d = (string)$st->fetchColumn();
+    db()->prepare('DELETE FROM anhang WHERE absender = ? AND slot = ?')->execute([mb_strtolower($kuerzel), $slot]);
+    if ($d !== '') {
+        $n = db()->prepare('SELECT COUNT(*) FROM anhang WHERE datei = ?');
+        $n->execute([$d]);
+        if ((int)$n->fetchColumn() === 0) {
+            @unlink(data_dir() . '/anhaenge/' . basename($d));
+        }
+    }
+}
+
+/** Mailtext-Einstellungen (Betreff, Anreden, Text) gelten je Absender.
+ *  Hat ein Absender noch nichts eigenes gespeichert, gilt der bisherige gemeinsame Text. */
+const TEXT_EINSTELLUNGEN = ['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz', 'text'];
+
+function ts(string $k, string $kuerzel, string $default = ''): string
+{
+    $v = setting($k . '@' . mb_strtolower($kuerzel), "\0");
+    return $v !== "\0" ? $v : setting($k, $default);
+}
+
+function ts_set(string $k, string $kuerzel, string $v): void
+{
+    setting_set($k . '@' . mb_strtolower($kuerzel), $v);
+}
+
+/** Kürzel des Absenders, zu dem ein Empfänger gehört */
+function empf_kuerzel(array $e): string
+{
+    $a = absender_get((string)($e['absender'] ?? ''));
+    return (string)($a['kuerzel'] ?? '');
 }
 
 /** Felder aus der Adressliste, die in Anrede, Betreff und Text eingesetzt werden können */
@@ -475,14 +564,15 @@ function text_aufraeumen(string $s): string
 function anrede_fuer(array $e): string
 {
     $art = mb_strtolower(trim((string)($e['anrede'] ?? '')));
-    $vorlage = $art === 'herr' ? setting('anrede_herr') : ($art === 'frau' ? setting('anrede_frau') : setting('anrede_sonst'));
+    $k = empf_kuerzel($e);
+    $vorlage = $art === 'herr' ? ts('anrede_herr', $k) : ($art === 'frau' ? ts('anrede_frau', $k) : ts('anrede_sonst', $k));
     $leer = false;
     $anrede = platzhalter($vorlage, $e, false, $leer);
     if ($leer && ($art === 'herr' || $art === 'frau')) {
-        $anrede = platzhalter(setting('anrede_sonst'), $e, false, $leer);
+        $anrede = platzhalter(ts('anrede_sonst', $k), $e, false, $leer);
     }
     if ($leer) {
-        $anrede = setting('anrede_ersatz', 'Hallo zusammen,');   // letzte Stufe, ohne Felder
+        $anrede = ts('anrede_ersatz', $k, 'Hallo zusammen,');   // letzte Stufe, ohne Felder
     }
     return text_aufraeumen($anrede);
 }
@@ -491,9 +581,10 @@ function anrede_fuer(array $e): string
 function mail_bauen(array $e): array
 {
     $anrede = anrede_fuer($e);
+    $k = empf_kuerzel($e);
 
     $text = '';
-    foreach (preg_split("/\r\n|\n|\r/", setting('text')) as $zeile) {
+    foreach (preg_split("/\r\n|\n|\r/", ts('text', $k)) as $zeile) {
         if (trim($zeile) === 'na') {
             continue;                        // Kompatibilität mit der Excel-Vorlage
         }
@@ -510,13 +601,13 @@ function mail_bauen(array $e): array
         . '</body></html>';
 
     $dateien = [];
-    foreach (anhaenge() as $a) {
+    foreach (anhaenge($k) as $a) {
         if ($a['datei'] !== '' && is_file(data_dir() . '/anhaenge/' . $a['datei'])) {
             $dateien[] = ['pfad' => data_dir() . '/anhaenge/' . $a['datei'], 'name' => $a['originalname']];
         }
     }
 
-    return ['betreff' => text_aufraeumen(platzhalter(setting('betreff'), $e, false)), 'html' => $html, 'absender' => $abs, 'anhaenge' => $dateien];
+    return ['betreff' => text_aufraeumen(platzhalter(ts('betreff', $k), $e, false)), 'html' => $html, 'absender' => $abs, 'anhaenge' => $dateien];
 }
 
 /** Namen der Bilder, die im HTML stehen, aber nicht hochgeladen sind */
@@ -610,7 +701,7 @@ function mailer_fuer(array $abs): PHPMailer
 function log_eintrag(?int $id, string $an, string $modus, string $status, string $fehler = '', string $lauf = '', string $absender = ''): void
 {
     db()->prepare('INSERT INTO log (zeit, empfaenger_id, an, betreff, modus, status, fehler, lauf, absender) VALUES (?,?,?,?,?,?,?,?,?)')
-        ->execute([date('Y-m-d H:i:s'), $id, $an, setting('betreff'), $modus, $status, $fehler, $lauf, $absender]);
+        ->execute([date('Y-m-d H:i:s'), $id, $an, ts('betreff', $absender), $modus, $status, $fehler, $lauf, $absender]);
 }
 
 function neuer_lauf(): string
@@ -701,7 +792,7 @@ function planung_abarbeiten(?callable $ausgabe = null): void
     $lauf = neuer_lauf();
     db()->prepare("UPDATE planung SET status = 'laeuft', lauf = ? WHERE id = ? AND status = 'geplant'")->execute([$lauf, $plan['id']]);
     $ausgabe("Starte geplanten Versand #{$plan['id']} ({$plan['modus']})");
-    $ids = array_column(empfaenger_liste($plan['modus']), 'id');
+    $ids = array_column(empfaenger_liste($plan['modus'], (string)($plan['absender'] ?? '')), 'id');
     $ok = $fehler = $gesendet = 0;
     $statusSt = db()->prepare('SELECT status FROM planung WHERE id = ?');
     foreach ($ids as $i => $id) {
@@ -754,15 +845,85 @@ function eingeloggt(): bool
     return !empty($_SESSION['ok']);
 }
 
-function login_pruefen(string $pw): bool
+/** Admin: Login „admin“ mit dem Passwort aus config.php, oder ein Absender mit Admin-Recht */
+function ist_admin(): bool
 {
-    if (hash_equals((string)cfg('passwort'), $pw)) {
+    return !empty($_SESSION['admin']);
+}
+
+/** Absender-Kürzel des angemeldeten Users ('' beim reinen Admin-Login) */
+function ich(): string
+{
+    return (string)($_SESSION['wer'] ?? '');
+}
+
+/** Die Liste, die gerade bearbeitet wird: beim User die eigene, beim Admin die gewählte Ansicht */
+function ansicht(): string
+{
+    $alle = db()->query('SELECT kuerzel FROM absender ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+    if (!ist_admin()) {
+        return ich();
+    }
+    $a = (string)($_SESSION['ansicht'] ?? ich());
+    foreach ($alle as $k) {
+        if (strcasecmp($k, $a) === 0) {
+            return $k;
+        }
+    }
+    return (string)($alle[0] ?? '');
+}
+
+/** Darf der angemeldete User diesen Empfänger sehen/ändern/anschreiben? */
+function darf_empf(?array $e): bool
+{
+    return $e !== null && (ist_admin() || strcasecmp(empf_kuerzel($e), ich()) === 0);
+}
+
+function login_pruefen(string $benutzer, string $pw): bool
+{
+    $benutzer = trim($benutzer);
+    $ok = false;
+    if ($benutzer === '' || strcasecmp($benutzer, 'admin') === 0) {
+        if ($pw !== '' && hash_equals((string)cfg('passwort'), $pw)) {
+            $ok = ['wer' => '', 'admin' => true];
+        }
+    } else {
+        $st = db()->prepare("SELECT * FROM absender WHERE lower(kuerzel) = lower(?) AND login_hash <> ''");
+        $st->execute([$benutzer]);
+        $a = $st->fetch();
+        if ($a && password_verify($pw, $a['login_hash'])) {
+            $ok = ['wer' => $a['kuerzel'], 'admin' => (bool)$a['ist_admin']];
+        }
+    }
+    if ($ok) {
         session_regenerate_id(true);
         $_SESSION['ok'] = true;
+        $_SESSION['wer'] = $ok['wer'];
+        $_SESSION['admin'] = $ok['admin'];
+        $_SESSION['ansicht'] = $ok['wer'];
         return true;
     }
     usleep(800000);
     return false;
+}
+
+/** Kürzel umbenennen und alles mitziehen, was daran hängt */
+function kuerzel_umbenennen(string $alt, string $neu): void
+{
+    if ($alt === '' || strcasecmp($alt, $neu) === 0) {
+        if ($alt !== $neu) {
+            db()->prepare('UPDATE empfaenger SET absender = ? WHERE lower(absender) = lower(?)')->execute([$neu, $alt]);
+        }
+        return;
+    }
+    $p = db();
+    $p->prepare('UPDATE empfaenger SET absender = ? WHERE lower(absender) = lower(?)')->execute([$neu, $alt]);
+    $p->prepare('UPDATE anhang SET absender = ? WHERE absender = ?')->execute([mb_strtolower($neu), mb_strtolower($alt)]);
+    $p->prepare('UPDATE planung SET absender = ? WHERE lower(absender) = lower(?)')->execute([$neu, $alt]);
+    $p->prepare('UPDATE log SET absender = ? WHERE lower(absender) = lower(?)')->execute([$neu, $alt]);
+    foreach (TEXT_EINSTELLUNGEN as $k) {
+        $p->prepare('UPDATE OR REPLACE settings SET k = ? WHERE k = ?')->execute([$k . '@' . mb_strtolower($neu), $k . '@' . mb_strtolower($alt)]);
+    }
 }
 
 function csrf(): string

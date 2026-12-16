@@ -39,6 +39,18 @@ Hinweise:
 - Wenn ein Reverse Proxy (z. B. der QNAP-eigene, Nginx Proxy Manager oder Traefik) schon andere Container nach außen bringt, kann Rundmail genauso eingehängt werden. Dann am besten nur über https und nicht offen ins Internet stellen.
 - Updates: neue Dateien nach `…/rundmail/app` kopieren und den Container neu starten. Die Daten bleiben erhalten.
 
+## Mehrere User
+
+Jeder Absender ist auch ein User mit eigener Adressliste, eigenem Mailtext (Betreff, Anreden, Text, Anhänge), eigenen geplanten Versänden und eigenem Protokoll.
+
+- **Anmelden:** Benutzer = Kürzel (z. B. `TM`), dazu das Login-Passwort des Users.
+- **Admin:** Benutzer `admin` (oder leer lassen) mit dem Passwort aus `config.php` / `RUNDMAIL_PASSWORT`. Der Admin sieht alles, wählt oben rechts unter **Liste**, welche Liste er bearbeitet, und verwaltet unter **Absender & User** die Postfächer und Logins. Einzelne User können per Häkchen ebenfalls Admin-Rechte bekommen.
+- **User anlegen:** Absender & User → Bearbeiten (oder „+ Neuer Absender / User“) → **Login-Passwort** setzen (mind. 8 Zeichen). Ohne Login-Passwort kann sich der User nicht anmelden. „Login sperren“ entzieht den Zugang wieder.
+- **User sehen** nur ihr eigenes Postfach („Mein Postfach“) und ihre eigene Liste. CSV-Import landet immer in der eigenen Liste; dieselbe Adresse darf in mehreren Listen stehen.
+- Hat ein User noch keinen eigenen Mailtext gespeichert, sieht er den bisherigen gemeinsamen Text als Vorlage.
+- Ein User lässt sich erst löschen, wenn seine Liste leer ist (Adressen → „Liste leeren“).
+- **Alle markieren:** Das Häkchen im Kopf der Spalte „Versenden“ schaltet alle sichtbaren Zeilen an oder aus – zusammen mit der Suche z. B. nur alle Adressen aus einem Ort.
+
 ## Anrede und Felder aus der Adressliste
 
 In Betreff, Anrede und Mailtext können Felder des Empfängers eingesetzt werden. Auf der Seite **Mailtext** fügen die Knöpfe sie an der Cursor-Position ein:
