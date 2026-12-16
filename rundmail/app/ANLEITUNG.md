@@ -49,7 +49,11 @@ In Betreff, Anrede und Mailtext können Felder des Empfängers eingesetzt werden
 | `{Kunde}` | Spalte „Kunde“ |
 | `{Anrede}` | „Herr“ oder „Frau“ (bei „sonstig“ leer) |
 
-Beispiele: `Liebe {Ansprechpartner},` · `Sehr geehrter Herr {Ansprechpartner},` · `Hallo liebes Team von {Kunde},`
+**Zusatzfelder aus der CSV:** Jede weitere Spalte einer importierten CSV (z. B. „Vorname“, „Funktion“, „Ort“) wird automatisch ein Feld – mit eigenem Knopf auf der Seite Mailtext, z. B. `{Vorname}`. Felder lassen sich auch von Hand anlegen und entfernen (Seite **Adressen → Felder für Anrede und Text**) und beim Empfänger bearbeiten.
+
+Beim Import erkannte Spaltennamen: Kunde/Firma/Organisation, Anrede (auch „Hr.“/„Fr.“), AP/Ansprechpartner/Nachname, eMail/E-Mail/Email, Versenden, Intervall, Letzte Mail am, Notiz/Bemerkung. Fehlt „Versenden“, werden alle Importierten zum Versand markiert; fehlt „Absender“, gilt der erste Absender.
+
+Beispiele: `Liebe {Vorname},` · `Sehr geehrter Herr {Ansprechpartner},` · `Hallo liebes Team von {Kunde},`
 
 Reihenfolge, wenn Felder fehlen: Anrede für „Herr“/„Frau“ → bei leerem Feld die Anrede für „sonstig“ → ist auch dort ein Feld leer, die **Ersatz-Anrede** (ohne Felder). Die Vorschau lässt sich für jeden Empfänger einzeln anzeigen.
 

@@ -130,6 +130,10 @@ function migrate(PDO $pdo): void
                 ->execute([$host, (int)$wert('smtp_port') ?: 587, $wert('smtp_secure') ?: 'tls']);
         }
     }
+    $empSp = array_column($pdo->query('PRAGMA table_info(empfaenger)')->fetchAll(), 'name');
+    if (!in_array('extra', $empSp, true)) {
+        $pdo->exec("ALTER TABLE empfaenger ADD COLUMN extra TEXT DEFAULT '{}'");   // Zusatzfelder aus der CSV (JSON)
+    }
     $logSp = array_column($pdo->query('PRAGMA table_info(log)')->fetchAll(), 'name');
     if (!in_array('lauf', $logSp, true)) {
         $pdo->exec("ALTER TABLE log ADD COLUMN lauf TEXT DEFAULT ''");
@@ -248,8 +252,27 @@ function empfaenger_save(array $e, ?PDO $pdo = null): int
         }
         $row[$f] = $v;
     }
+    if (in_array($row['anrede'], ['Hr.', 'Hr', 'hr.', 'hr', 'herrn', 'Herrn'], true)) {
+        $row['anrede'] = 'Herr';
+    } elseif (in_array($row['anrede'], ['Fr.', 'Fr', 'fr.', 'fr'], true)) {
+        $row['anrede'] = 'Frau';
+    }
+    // Zusatzfelder: neue Werte über die bisherigen legen, damit Felder außerhalb des Formulars erhalten bleiben
+    $extra = [];
     if (!empty($e['id'])) {
-        $set = implode(', ', array_map(fn($f) => "$f = :$f", EMPF_FELDER));
+        $st = $pdo->prepare('SELECT extra FROM empfaenger WHERE id = ?');
+        $st->execute([(int)$e['id']]);
+        $extra = json_decode((string)$st->fetchColumn(), true) ?: [];
+    }
+    foreach ((array)($e['extra'] ?? []) as $k => $v) {
+        $k = trim((string)$k);
+        if ($k !== '') {
+            $extra[$k] = trim((string)$v);
+        }
+    }
+    $row['extra'] = json_encode((object)$extra, JSON_UNESCAPED_UNICODE);
+    if (!empty($e['id'])) {
+        $set = implode(', ', array_map(fn($f) => "$f = :$f", [...EMPF_FELDER, 'extra']));
         $row['id'] = (int)$e['id'];
         $pdo->prepare("UPDATE empfaenger SET $set WHERE id = :id")->execute($row);
         return (int)$e['id'];
@@ -257,8 +280,8 @@ function empfaenger_save(array $e, ?PDO $pdo = null): int
     if ($row['nr'] === null) {
         $row['nr'] = (int)$pdo->query('SELECT COALESCE(MAX(nr), 0) + 1 FROM empfaenger')->fetchColumn();
     }
-    $cols = implode(', ', EMPF_FELDER);
-    $ph = implode(', ', array_map(fn($f) => ":$f", EMPF_FELDER));
+    $cols = implode(', ', [...EMPF_FELDER, 'extra']);
+    $ph = implode(', ', array_map(fn($f) => ":$f", [...EMPF_FELDER, 'extra']));
     $pdo->prepare("INSERT INTO empfaenger ($cols) VALUES ($ph)")->execute($row);
     return (int)$pdo->lastInsertId();
 }
@@ -369,20 +392,64 @@ const PLATZHALTER = [
     'Anrede'          => 'anrede',   // „Herr“ / „Frau“, bei „sonstig“ leer
 ];
 
-/** Ersetzt {Ansprechpartner}, {Kunde}, {Anrede} durch die Werte des Empfängers.
+/** Namen der Zusatzfelder (Spalten aus der CSV, die keine Standardspalten sind) */
+function zusatzfelder(): array
+{
+    $l = json_decode(setting('zusatzfelder', '[]'), true);
+    return is_array($l) ? array_values(array_filter($l, 'is_string')) : [];
+}
+
+function zusatzfelder_setzen(array $namen): void
+{
+    $sauber = [];
+    $belegt = array_map('mb_strtolower', array_keys(PLATZHALTER));
+    foreach ($namen as $n) {
+        $n = trim(preg_replace('/[{}\r\n]+/', '', (string)$n));
+        if ($n !== '' && mb_strlen($n) <= 60 && !in_array(mb_strtolower($n), $belegt, true)) {
+            $belegt[] = mb_strtolower($n);
+            $sauber[] = $n;
+        }
+    }
+    setting_set('zusatzfelder', json_encode($sauber, JSON_UNESCAPED_UNICODE));
+}
+
+/** Alle Felder, die als Platzhalter angeboten werden: Name => Spalte (Zusatzfelder: '#extra') */
+function platzhalter_felder(): array
+{
+    $f = PLATZHALTER;
+    foreach (zusatzfelder() as $n) {
+        $f[$n] = '#extra';
+    }
+    return $f;
+}
+
+function extra_wert(array $e, string $name): string
+{
+    $x = json_decode((string)($e['extra'] ?? '{}'), true) ?: [];
+    foreach ($x as $k => $v) {
+        if (mb_strtolower((string)$k) === mb_strtolower($name)) {
+            return trim((string)$v);
+        }
+    }
+    return '';
+}
+
+/** Ersetzt {Ansprechpartner}, {Kunde}, {Anrede} und alle Zusatzfelder durch die Werte des Empfängers.
  *  $leer wird true, wenn ein verwendetes Feld beim Empfänger leer ist. */
 function platzhalter(string $text, array $e, bool $html, ?bool &$leer = null): string
 {
     $leer = false;
-    return preg_replace_callback('/\{(' . implode('|', array_keys(PLATZHALTER)) . ')\}/iu', function ($m) use ($e, $html, &$leer) {
+    $felder = platzhalter_felder();
+    $muster = implode('|', array_map(fn($n) => preg_quote($n, '/'), array_keys($felder)));
+    return preg_replace_callback('/\{(' . $muster . ')\}/iu', function ($m) use ($e, $html, &$leer, $felder) {
         $name = '';
-        foreach (PLATZHALTER as $k => $f) {
-            if (strcasecmp($k, $m[1]) === 0) {
+        foreach ($felder as $k => $f) {
+            if (mb_strtolower($k) === mb_strtolower($m[1])) {
                 $name = $k;
             }
         }
-        $feld = PLATZHALTER[$name];
-        $wert = trim((string)($e[$feld] ?? ''));
+        $feld = $felder[$name];
+        $wert = $feld === '#extra' ? extra_wert($e, $name) : trim((string)($e[$feld] ?? ''));
         if ($feld === 'anrede' && !in_array(mb_strtolower($wert), ['herr', 'frau'], true)) {
             $wert = '';
         } elseif ($feld === 'anrede') {
