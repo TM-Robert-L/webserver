@@ -43,7 +43,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $zurueck = 'index.php?p=' . urlencode($seite);
     switch ($aktion) {
         case 'text':
-            foreach (['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'text'] as $k) {
+            foreach (['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz', 'text'] as $k) {
                 setting_set($k, (string)($p[$k] ?? ''));
             }
             for ($i = 1; $i <= ANHANG_SLOTS; $i++) {
@@ -116,12 +116,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         case 'import':
             $f = $_FILES['csv'] ?? null;
             if ($f && $f['error'] === UPLOAD_ERR_OK) {
-                $n = csv_import($f['tmp_name'], !empty($p['ersetzen']));
-                flash("$n Empfänger importiert.");
+                $erg = csv_import($f['tmp_name'], !empty($p['ersetzen']));
+                flash($erg['anzahl'] . ' Empfänger importiert.' . ($erg['felder'] ? ' Zusatzfelder: ' . implode(', ', $erg['felder']) . '.' : ''));
+                if (!in_array('email', $erg['erkannt'], true)) {
+                    flash('Keine E-Mail-Spalte erkannt. Die Spalte sollte „eMail“, „E-Mail“ oder „Email“ heißen.', 'fehler');
+                }
             } else {
                 flash('Bitte eine CSV-Datei auswählen.', 'fehler');
             }
             $zurueck = 'index.php?p=adressen';
+            break;
+
+        case 'feld_neu':
+            $name = trim((string)($p['name'] ?? ''));
+            $vorher = zusatzfelder();
+            zusatzfelder_setzen([...$vorher, $name]);
+            if (count(zusatzfelder()) > count($vorher)) {
+                flash("Feld „{$name}“ angelegt.");
+            } else {
+                flash('Diesen Feldnamen gibt es schon (oder er ist ungültig).', 'fehler');
+            }
+            $zurueck = 'index.php?p=adressen#felder';
+            break;
+
+        case 'feld_weg':
+            $name = (string)($p['name'] ?? '');
+            zusatzfelder_setzen(array_filter(zusatzfelder(), fn($n) => $n !== $name));
+            flash("Feld „{$name}“ entfernt.");
+            $zurueck = 'index.php?p=adressen#felder';
             break;
 
         case 'abs':
@@ -366,13 +388,23 @@ function seite_text(): void
         <div class="raster-text">
             <div>
                 <section class="karte">
-                    <label>Betreff <input name="betreff" id="f-betreff" value="<?= h(setting('betreff')) ?>"></label>
+                    <label>Betreff <input name="betreff" id="f-betreff" data-ziel value="<?= h(setting('betreff')) ?>"></label>
+                    <h2 style="margin-top:1rem">Anrede</h2>
                     <div class="raster3">
-                        <label>Anrede „Herr“ <input name="anrede_herr" value="<?= h(setting('anrede_herr')) ?>"></label>
-                        <label>Anrede „Frau“ <input name="anrede_frau" value="<?= h(setting('anrede_frau')) ?>"></label>
-                        <label>Anrede sonstige <input name="anrede_sonst" value="<?= h(setting('anrede_sonst')) ?>"></label>
+                        <label>bei Anrede „Herr“ <input name="anrede_herr" data-ziel value="<?= h(setting('anrede_herr')) ?>" placeholder="z. B. Lieber {Ansprechpartner},"></label>
+                        <label>bei Anrede „Frau“ <input name="anrede_frau" data-ziel value="<?= h(setting('anrede_frau')) ?>" placeholder="z. B. Liebe {Ansprechpartner},"></label>
+                        <label>bei „sonstig“ <input name="anrede_sonst" data-ziel value="<?= h(setting('anrede_sonst')) ?>" placeholder="z. B. Hallo {Kunde},"></label>
                     </div>
-                    <p class="leise klein">Bei Herr/Frau wird der Ansprechpartner angehängt: „<?= h(setting('anrede_frau')) ?> Müller,“. Sonst steht nur die Anrede allein.</p>
+                    <label style="max-width:33%">wenn ein Feld leer ist (ohne Felder) <input name="anrede_ersatz" value="<?= h(setting('anrede_ersatz', 'Hallo zusammen,')) ?>" placeholder="z. B. Hallo zusammen,"></label>
+                    <div class="platzhalter">
+                        <span class="leise klein">Feld aus der Adressliste einsetzen:</span>
+                        <?php foreach (platzhalter_felder() as $pn => $pf): ?>
+                            <button type="button" data-platzhalter="<?= h('{' . $pn . '}') ?>" class="<?= $pf === '#extra' ? 'extra' : '' ?>"><?= h($pn === 'Anrede' ? 'Herr / Frau' : $pn) ?></button>
+                        <?php endforeach; ?>
+                        <a class="klein" href="index.php?p=adressen#felder" style="margin-left:.3rem">Felder verwalten</a>
+                    </div>
+                    <p class="leise klein">Der Knopf setzt das Feld dort ein, wo zuletzt der Cursor stand – in Betreff, Anrede oder Text. Beispiele: <code>Liebe {Ansprechpartner},</code> · <code>Sehr geehrte Frau {Ansprechpartner},</code> · <code>Hallo liebes Team von {Kunde},</code>. Fehlt bei „Herr“/„Frau“ ein verwendetes Feld, gilt die Anrede für „sonstig“; fehlt auch dort etwas, die Ersatz-Anrede.</p>
+                    <p class="leise klein">So sieht die Anrede gerade aus: <b id="anrede-probe">…</b></p>
                 </section>
                 <section class="karte">
                     <div class="werkzeuge" id="werkzeuge">
@@ -383,7 +415,7 @@ function seite_text(): void
                         <button type="button" data-tag='&nbsp;&nbsp;&nbsp;&nbsp;&#10003; |'>✓ Einrückung</button>
                         <button type="button" data-tag='<a href="https://">|</a>'>Link</button>
                     </div>
-                    <textarea name="text" id="f-text" rows="22" spellcheck="true"><?= h(setting('text')) ?></textarea>
+                    <textarea name="text" id="f-text" data-ziel rows="22" spellcheck="true"><?= h(setting('text')) ?></textarea>
                     <p class="leise klein">Jede Zeile wird eine Zeile in der Mail, leere Zeilen werden Abstände. HTML ist erlaubt (wie in der Excel-Vorlage).</p>
                 </section>
                 <section class="karte" id="anhaenge">
@@ -407,7 +439,16 @@ function seite_text(): void
             </div>
             <div>
                 <section class="karte klebt">
-                    <h2>Vorschau <small class="leise">(Beispiel: Frau Müller)</small></h2>
+                    <h2>Vorschau</h2>
+                    <label>Vorschau für
+                        <select id="vorschau-fuer">
+                            <option value="0">Beispiel: Frau Müller, Beispiel e. V.</option>
+                            <?php foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $ve): ?>
+                                <option value="<?= (int)$ve['id'] ?>"><?= h(empf_label($ve)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </label>
+                    <p class="leise klein" style="margin:-.3rem 0 .6rem">Betreff: <b id="betreff-probe">…</b></p>
                     <iframe id="live-vorschau" sandbox="allow-same-origin"></iframe>
                 </section>
                 <section class="karte" id="bilder">
@@ -470,6 +511,7 @@ function seite_adressen(): void
             <thead>
             <tr>
                 <th>Nr</th><th>Abs.</th><th>Kunde</th><th>Anrede</th><th>Ansprechp.</th><th>E-Mail</th>
+                <?php foreach (zusatzfelder() as $zn): ?><th><?= h($zn) ?></th><?php endforeach; ?>
                 <th class="mitte">Versenden</th><th class="rechts">Intervall</th><th>Letzte Mail</th><th>Nächste</th><th></th>
             </tr>
             </thead>
@@ -482,6 +524,7 @@ function seite_adressen(): void
                     <td><?= h($e['anrede']) ?></td>
                     <td><?= h($e['ap']) ?></td>
                     <td><?= h($e['email']) ?></td>
+                    <?php foreach (zusatzfelder() as $zn): ?><td><?= h(extra_wert($e, $zn)) ?></td><?php endforeach; ?>
                     <td class="mitte"><input type="checkbox" class="toggle" data-feld="versenden" <?= $e['versenden'] ? 'checked' : '' ?>></td>
                     <td class="rechts"><?= $e['intervall'] !== null ? (int)$e['intervall'] . ' T' : '' ?></td>
                     <td><?= h(datum_de($e['letzte'])) ?></td>
@@ -493,13 +536,31 @@ function seite_adressen(): void
         </table>
         </div>
     </section>
+    <section class="karte" id="felder">
+        <h2>Felder für Anrede und Text</h2>
+        <p class="leise klein">Fest: <b>Kunde</b>, <b>Ansprechpartner</b>, <b>Herr / Frau</b>. Dazu kommen die <b>Zusatzfelder</b> – jede weitere Spalte einer importierten CSV wird automatisch eines. Auf der Seite Mailtext erscheint für jedes Feld ein Knopf.</p>
+        <div class="feldliste">
+            <?php foreach (zusatzfelder() as $zn): ?>
+                <form method="post" action="index.php?p=adressen&a=feld_weg" class="feld-chip" onsubmit="return confirm('Feld „' + this.dataset.n + '“ entfernen? Die Werte bleiben gespeichert und kommen zurück, wenn du das Feld wieder anlegst.')" data-n="<?= h($zn) ?>">
+                    <input type="hidden" name="csrf" value="<?= csrf() ?>"><input type="hidden" name="name" value="<?= h($zn) ?>">
+                    <span>{<?= h($zn) ?>}</span><button title="Feld entfernen">×</button>
+                </form>
+            <?php endforeach; ?>
+            <form method="post" action="index.php?p=adressen&a=feld_neu" class="knopfreihe">
+                <input type="hidden" name="csrf" value="<?= csrf() ?>">
+                <input name="name" placeholder="neues Feld, z. B. Vorname" style="width:220px;margin:0" maxlength="60" required>
+                <button class="btn klein">Feld anlegen</button>
+            </form>
+        </div>
+    </section>
     <p class="leise klein">„Versenden“ angehakt = bekommt die Rundmail. Hellgrün = ist beim nächsten „Fällige senden“ dabei. Häkchen werden sofort gespeichert.</p>
 
     <dialog id="import-dlg" class="dlg klein">
         <form method="post" action="index.php?p=adressen&a=import" enctype="multipart/form-data">
             <input type="hidden" name="csrf" value="<?= csrf() ?>">
             <h2>Adressen aus CSV importieren</h2>
-            <p class="leise klein">Am einfachsten: erst „CSV exportieren“, die Datei in Excel füllen, als <b>CSV (Trennzeichen-getrennt)</b> speichern und hier hochladen. Spalten mit „x“ zählen als angehakt.</p>
+            <p class="leise klein">Die erste Zeile muss die Spaltennamen enthalten. Erkannt werden u. a. <b>Kunde</b> (oder Firma, Organisation), <b>Anrede</b>, <b>AP</b> (oder Ansprechpartner), <b>eMail</b> (oder E-Mail, Email). <b>Jede andere Spalte</b> – z. B. Vorname, Funktion, Ort – wird als Zusatzfeld übernommen und steht danach als Platzhalter zur Verfügung.</p>
+            <p class="leise klein">Aus Excel als <b>CSV (Trennzeichen-getrennt)</b> oder <b>CSV UTF-8</b> speichern. Fehlt die Spalte „Versenden“, sind alle importierten Empfänger zum Versand markiert.</p>
             <input type="file" name="csv" accept=".csv,text/csv" required>
             <label class="check"><input type="checkbox" name="ersetzen" value="1"> Vorhandene Adressen vorher löschen</label>
             <div class="knopfreihe rechts">
@@ -548,6 +609,16 @@ function seite_adresse(int $id): void
             <label>Intervall in Tagen <input type="number" min="0" name="intervall" value="<?= h($e['intervall']) ?>" placeholder="leer = nur einmal"></label>
             <label>Letzte Mail am <input type="date" name="letzte" value="<?= h($e['letzte']) ?>"></label>
         </div>
+        <?php if (zusatzfelder()): ?>
+            <fieldset>
+                <legend>Zusatzfelder aus der CSV</legend>
+                <div class="raster3">
+                    <?php foreach (zusatzfelder() as $zn): ?>
+                        <label><?= h($zn) ?> <input name="extra[<?= h($zn) ?>]" value="<?= h(extra_wert($e, $zn)) ?>"></label>
+                    <?php endforeach; ?>
+                </div>
+            </fieldset>
+        <?php endif; ?>
         <label>Notiz <textarea name="notiz" rows="3"><?= h($e['notiz']) ?></textarea></label>
         <div class="knopfreihe">
             <button class="btn primaer">Speichern</button>
@@ -701,7 +772,7 @@ function seite_kopf(string $titel, string $aktiv, bool $nav = true): void
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title><?= h($titel) ?> · Rundmail</title>
-    <link rel="stylesheet" href="assets/style.css?v=2">
+    <link rel="stylesheet" href="assets/style.css?v=4">
 </head>
 <body data-csrf="<?= h(csrf()) ?>" data-pause-nach="<?= max(1, (int)cfg('pause_nach')) ?>" data-pause-sek="<?= (int)cfg('pause_sekunden') ?>">
 <?php if ($nav): ?>
@@ -725,7 +796,7 @@ function seite_fuss(): void
 {
     ?>
 </main>
-<script src="assets/app.js?v=3"></script>
+<script src="assets/app.js?v=4"></script>
 </body>
 </html>
 <?php
@@ -781,6 +852,23 @@ function csv_spalten(): array
     return $sp + ['Versenden' => 'versenden', 'Intervall in Tagen' => 'intervall', 'Letzte Mail am' => 'letzte', 'Notiz' => 'notiz'];
 }
 
+/** Andere übliche Spaltennamen für die Standardfelder (klein geschrieben) */
+function csv_aliase(): array
+{
+    return [
+        'nr' => 'nr', 'nummer' => 'nr', 'lfd. nr.' => 'nr', 'lfd nr' => 'nr',
+        'absender' => 'absender',
+        'kunde' => 'kunde', 'firma' => 'kunde', 'organisation' => 'kunde', 'einrichtung' => 'kunde', 'institution' => 'kunde',
+        'anrede' => 'anrede',
+        'ap' => 'ap', 'ansprechpartner' => 'ap', 'nachname' => 'ap', 'ansprechpartnerin' => 'ap', 'ansprechperson' => 'ap',
+        'email' => 'email', 'e-mail' => 'email', 'mail' => 'email', 'e-mail-adresse' => 'email', 'emailadresse' => 'email', 'e-mail adresse' => 'email',
+        'versenden' => 'versenden',
+        'intervall in tagen' => 'intervall', 'intervall' => 'intervall',
+        'letzte mail am' => 'letzte', 'letzte mail' => 'letzte',
+        'notiz' => 'notiz', 'bemerkung' => 'notiz',
+    ];
+}
+
 function csv_export(): void
 {
     header('Content-Type: text/csv; charset=utf-8');
@@ -788,7 +876,8 @@ function csv_export(): void
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");                       // BOM, damit Excel Umlaute richtig zeigt
     $sp = csv_spalten();
-    fputcsv($out, array_keys($sp), ';', '"', '');
+    $zf = zusatzfelder();
+    fputcsv($out, [...array_keys($sp), ...$zf], ';', '"', '');
     foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $e) {
         $row = [];
         foreach ($sp as $f) {
@@ -800,45 +889,73 @@ function csv_export(): void
             }
             $row[] = $v;
         }
+        foreach ($zf as $n) {
+            $row[] = extra_wert($e, $n);
+        }
         fputcsv($out, $row, ';', '"', '');
     }
 }
 
-function csv_import(string $datei, bool $ersetzen): int
+function csv_import(string $datei, bool $ersetzen): array
 {
     $inhalt = (string)file_get_contents($datei);
     $inhalt = preg_replace('/^\xEF\xBB\xBF/', '', $inhalt);
     if (!mb_check_encoding($inhalt, 'UTF-8')) {
         $inhalt = mb_convert_encoding($inhalt, 'UTF-8', 'Windows-1252');
     }
-    $zeilen = preg_split("/\r\n|\n|\r/", trim($inhalt));
-    $trenner = substr_count($zeilen[0] ?? '', ';') >= substr_count($zeilen[0] ?? '', ',') ? ';' : ',';
-    $kopf = array_map(fn($x) => mb_strtolower(trim($x)), str_getcsv(array_shift($zeilen) ?? '', $trenner, '"', ''));
+    $ersteZeile = strtok($inhalt, "\r\n") ?: '';
+    $zaehl = [';' => substr_count($ersteZeile, ';'), ',' => substr_count($ersteZeile, ','), "\t" => substr_count($ersteZeile, "\t")];
+    arsort($zaehl);
+    $trenner = (string)array_key_first($zaehl);
+
+    // über einen Stream lesen, damit Zeilenumbrüche in Anführungszeichen nicht stören
+    $fh = fopen('php://temp', 'r+');
+    fwrite($fh, $inhalt);
+    rewind($fh);
+    $kopf = fgetcsv($fh, 0, $trenner, '"', '') ?: [];
+    $aliase = csv_aliase();
     $map = [];
-    foreach (csv_spalten() as $name => $feld) {
-        $i = array_search(mb_strtolower($name), $kopf, true);
-        if ($i !== false) {
-            $map[$feld] = $i;
+    $extraSpalten = [];
+    foreach ($kopf as $i => $name) {
+        $name = trim((string)$name);
+        $klein = mb_strtolower($name);
+        if ($name === '') {
+            continue;
+        }
+        if (isset($aliase[$klein]) && !in_array($aliase[$klein], $map, true)) {
+            $map[$i] = $aliase[$klein];
+        } else {
+            $extraSpalten[$i] = $name;
         }
     }
+
     $pdo = db();
+    $standardAbs = (string)($pdo->query('SELECT kuerzel FROM absender ORDER BY id LIMIT 1')->fetchColumn() ?: '');
     $pdo->beginTransaction();
     if ($ersetzen) {
         $pdo->exec('DELETE FROM empfaenger');
     }
     $n = 0;
-    foreach ($zeilen as $z) {
-        if (trim($z, " ;,\t") === '') {
+    while (($w = fgetcsv($fh, 0, $trenner, '"', '')) !== false) {
+        if ($w === [null] || trim(implode('', $w)) === '') {
             continue;
         }
-        $w = str_getcsv($z, $trenner, '"', '');
-        $e = [];
-        foreach ($map as $feld => $i) {
-            $v = trim($w[$i] ?? '');
+        $e = ['extra' => []];
+        foreach ($map as $i => $feld) {
+            $v = trim((string)($w[$i] ?? ''));
             if (preg_match('/^a\d$|^versenden$/', $feld)) {
                 $v = in_array(mb_strtolower($v), ['x', '1', 'ja', 'true', 'wahr'], true);
             }
             $e[$feld] = $v;
+        }
+        if (!in_array('versenden', $map, true)) {
+            $e['versenden'] = true;          // Liste ohne Spalte „Versenden“: alle bekommen die Rundmail
+        }
+        if (($e['absender'] ?? '') === '') {
+            $e['absender'] = $standardAbs;   // ohne Spalte „Absender“: erster Absender
+        }
+        foreach ($extraSpalten as $i => $name) {
+            $e['extra'][$name] = trim((string)($w[$i] ?? ''));
         }
         if (($e['email'] ?? '') === '' && ($e['kunde'] ?? '') === '') {
             continue;
@@ -846,6 +963,9 @@ function csv_import(string $datei, bool $ersetzen): int
         empfaenger_save($e, $pdo);
         $n++;
     }
+    fclose($fh);
+    $neu = array_values($extraSpalten);
+    zusatzfelder_setzen($ersetzen ? $neu : [...zusatzfelder(), ...$neu]);
     $pdo->commit();
-    return $n;
+    return ['anzahl' => $n, 'felder' => $neu, 'erkannt' => array_values(array_unique($map))];
 }

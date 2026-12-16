@@ -130,10 +130,32 @@ function migrate(PDO $pdo): void
                 ->execute([$host, (int)$wert('smtp_port') ?: 587, $wert('smtp_secure') ?: 'tls']);
         }
     }
+    $empSp = array_column($pdo->query('PRAGMA table_info(empfaenger)')->fetchAll(), 'name');
+    if (!in_array('extra', $empSp, true)) {
+        $pdo->exec("ALTER TABLE empfaenger ADD COLUMN extra TEXT DEFAULT '{}'");   // Zusatzfelder aus der CSV (JSON)
+    }
     $logSp = array_column($pdo->query('PRAGMA table_info(log)')->fetchAll(), 'name');
     if (!in_array('lauf', $logSp, true)) {
         $pdo->exec("ALTER TABLE log ADD COLUMN lauf TEXT DEFAULT ''");
         $pdo->exec("ALTER TABLE log ADD COLUMN absender TEXT DEFAULT ''");
+    }
+    $st = $pdo->prepare('SELECT v FROM settings WHERE k = ?');
+    $st->execute(['anrede_version']);
+    if ($st->fetchColumn() !== '2') {
+        // bisher: Herr/Frau-Anrede + automatisch angehängter Ansprechpartner + Komma
+        foreach (['anrede_herr', 'anrede_frau'] as $k) {
+            $st->execute([$k]);
+            $v = (string)$st->fetchColumn();
+            if ($v !== '' && strpos($v, '{') === false) {
+                $pdo->prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+                    ->execute([$k, rtrim($v) . ' {Ansprechpartner},']);
+            }
+        }
+        // Ersatz-Anrede (falls Felder fehlen) = bisherige sonstige Anrede
+        $st->execute(['anrede_sonst']);
+        $sonst = (string)$st->fetchColumn();
+        $pdo->prepare("INSERT OR IGNORE INTO settings (k, v) VALUES ('anrede_ersatz', ?)")->execute([$sonst !== '' ? $sonst : 'Hallo zusammen,']);
+        $pdo->prepare("INSERT INTO settings (k, v) VALUES ('anrede_version', '2') ON CONFLICT(k) DO UPDATE SET v = '2'")->execute();
     }
     $pdo->exec("CREATE TABLE IF NOT EXISTS planung (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,8 +252,27 @@ function empfaenger_save(array $e, ?PDO $pdo = null): int
         }
         $row[$f] = $v;
     }
+    if (in_array($row['anrede'], ['Hr.', 'Hr', 'hr.', 'hr', 'herrn', 'Herrn'], true)) {
+        $row['anrede'] = 'Herr';
+    } elseif (in_array($row['anrede'], ['Fr.', 'Fr', 'fr.', 'fr'], true)) {
+        $row['anrede'] = 'Frau';
+    }
+    // Zusatzfelder: neue Werte über die bisherigen legen, damit Felder außerhalb des Formulars erhalten bleiben
+    $extra = [];
     if (!empty($e['id'])) {
-        $set = implode(', ', array_map(fn($f) => "$f = :$f", EMPF_FELDER));
+        $st = $pdo->prepare('SELECT extra FROM empfaenger WHERE id = ?');
+        $st->execute([(int)$e['id']]);
+        $extra = json_decode((string)$st->fetchColumn(), true) ?: [];
+    }
+    foreach ((array)($e['extra'] ?? []) as $k => $v) {
+        $k = trim((string)$k);
+        if ($k !== '') {
+            $extra[$k] = trim((string)$v);
+        }
+    }
+    $row['extra'] = json_encode((object)$extra, JSON_UNESCAPED_UNICODE);
+    if (!empty($e['id'])) {
+        $set = implode(', ', array_map(fn($f) => "$f = :$f", [...EMPF_FELDER, 'extra']));
         $row['id'] = (int)$e['id'];
         $pdo->prepare("UPDATE empfaenger SET $set WHERE id = :id")->execute($row);
         return (int)$e['id'];
@@ -239,8 +280,8 @@ function empfaenger_save(array $e, ?PDO $pdo = null): int
     if ($row['nr'] === null) {
         $row['nr'] = (int)$pdo->query('SELECT COALESCE(MAX(nr), 0) + 1 FROM empfaenger')->fetchColumn();
     }
-    $cols = implode(', ', EMPF_FELDER);
-    $ph = implode(', ', array_map(fn($f) => ":$f", EMPF_FELDER));
+    $cols = implode(', ', [...EMPF_FELDER, 'extra']);
+    $ph = implode(', ', array_map(fn($f) => ":$f", [...EMPF_FELDER, 'extra']));
     $pdo->prepare("INSERT INTO empfaenger ($cols) VALUES ($ph)")->execute($row);
     return (int)$pdo->lastInsertId();
 }
@@ -344,25 +385,119 @@ function anhaenge(): array
     return db()->query('SELECT * FROM anhaenge ORDER BY slot')->fetchAll();
 }
 
+/** Felder aus der Adressliste, die in Anrede, Betreff und Text eingesetzt werden können */
+const PLATZHALTER = [
+    'Ansprechpartner' => 'ap',
+    'Kunde'           => 'kunde',
+    'Anrede'          => 'anrede',   // „Herr“ / „Frau“, bei „sonstig“ leer
+];
+
+/** Namen der Zusatzfelder (Spalten aus der CSV, die keine Standardspalten sind) */
+function zusatzfelder(): array
+{
+    $l = json_decode(setting('zusatzfelder', '[]'), true);
+    return is_array($l) ? array_values(array_filter($l, 'is_string')) : [];
+}
+
+function zusatzfelder_setzen(array $namen): void
+{
+    $sauber = [];
+    $belegt = array_map('mb_strtolower', array_keys(PLATZHALTER));
+    foreach ($namen as $n) {
+        $n = trim(preg_replace('/[{}\r\n]+/', '', (string)$n));
+        if ($n !== '' && mb_strlen($n) <= 60 && !in_array(mb_strtolower($n), $belegt, true)) {
+            $belegt[] = mb_strtolower($n);
+            $sauber[] = $n;
+        }
+    }
+    setting_set('zusatzfelder', json_encode($sauber, JSON_UNESCAPED_UNICODE));
+}
+
+/** Alle Felder, die als Platzhalter angeboten werden: Name => Spalte (Zusatzfelder: '#extra') */
+function platzhalter_felder(): array
+{
+    $f = PLATZHALTER;
+    foreach (zusatzfelder() as $n) {
+        $f[$n] = '#extra';
+    }
+    return $f;
+}
+
+function extra_wert(array $e, string $name): string
+{
+    $x = json_decode((string)($e['extra'] ?? '{}'), true) ?: [];
+    foreach ($x as $k => $v) {
+        if (mb_strtolower((string)$k) === mb_strtolower($name)) {
+            return trim((string)$v);
+        }
+    }
+    return '';
+}
+
+/** Ersetzt {Ansprechpartner}, {Kunde}, {Anrede} und alle Zusatzfelder durch die Werte des Empfängers.
+ *  $leer wird true, wenn ein verwendetes Feld beim Empfänger leer ist. */
+function platzhalter(string $text, array $e, bool $html, ?bool &$leer = null): string
+{
+    $leer = false;
+    $felder = platzhalter_felder();
+    $muster = implode('|', array_map(fn($n) => preg_quote($n, '/'), array_keys($felder)));
+    return preg_replace_callback('/\{(' . $muster . ')\}/iu', function ($m) use ($e, $html, &$leer, $felder) {
+        $name = '';
+        foreach ($felder as $k => $f) {
+            if (mb_strtolower($k) === mb_strtolower($m[1])) {
+                $name = $k;
+            }
+        }
+        $feld = $felder[$name];
+        $wert = $feld === '#extra' ? extra_wert($e, $name) : trim((string)($e[$feld] ?? ''));
+        if ($feld === 'anrede' && !in_array(mb_strtolower($wert), ['herr', 'frau'], true)) {
+            $wert = '';
+        } elseif ($feld === 'anrede') {
+            $wert = mb_strtolower($wert) === 'herr' ? 'Herr' : 'Frau';
+        }
+        if ($wert === '') {
+            $leer = true;
+        }
+        return $html ? h($wert) : $wert;
+    }, $text) ?? $text;
+}
+
+/** Doppelte Leerzeichen und „ ,“ entfernen, die durch leere Felder entstehen können */
+function text_aufraeumen(string $s): string
+{
+    $s = preg_replace('/[ \t]{2,}/', ' ', $s);
+    $s = preg_replace('/\s+([,.!?;:])/u', '$1', $s);
+    return trim($s);
+}
+
+/** Anrede für einen Empfänger: Vorlage für Herr/Frau/sonstig mit eingesetzten Feldern.
+ *  Fehlt ein verwendetes Feld, wird die sonstige Anrede genommen. */
+function anrede_fuer(array $e): string
+{
+    $art = mb_strtolower(trim((string)($e['anrede'] ?? '')));
+    $vorlage = $art === 'herr' ? setting('anrede_herr') : ($art === 'frau' ? setting('anrede_frau') : setting('anrede_sonst'));
+    $leer = false;
+    $anrede = platzhalter($vorlage, $e, false, $leer);
+    if ($leer && ($art === 'herr' || $art === 'frau')) {
+        $anrede = platzhalter(setting('anrede_sonst'), $e, false, $leer);
+    }
+    if ($leer) {
+        $anrede = setting('anrede_ersatz', 'Hallo zusammen,');   // letzte Stufe, ohne Felder
+    }
+    return text_aufraeumen($anrede);
+}
+
 /** Baut Betreff + HTML für einen Empfänger */
 function mail_bauen(array $e): array
 {
-    $anrede = '';
-    $art = mb_strtolower(trim($e['anrede']));
-    if ($art === 'herr') {
-        $anrede = setting('anrede_herr') . ' ' . $e['ap'] . ',';
-    } elseif ($art === 'frau') {
-        $anrede = setting('anrede_frau') . ' ' . $e['ap'] . ',';
-    } else {
-        $anrede = setting('anrede_sonst');
-    }
+    $anrede = anrede_fuer($e);
 
     $text = '';
     foreach (preg_split("/\r\n|\n|\r/", setting('text')) as $zeile) {
         if (trim($zeile) === 'na') {
             continue;                        // Kompatibilität mit der Excel-Vorlage
         }
-        $text .= '<br>' . $zeile;
+        $text .= '<br>' . platzhalter($zeile, $e, true);
     }
 
     $abs = absender_get($e['absender']);
@@ -381,7 +516,7 @@ function mail_bauen(array $e): array
         }
     }
 
-    return ['betreff' => setting('betreff'), 'html' => $html, 'absender' => $abs, 'anhaenge' => $dateien];
+    return ['betreff' => text_aufraeumen(platzhalter(setting('betreff'), $e, false)), 'html' => $html, 'absender' => $abs, 'anhaenge' => $dateien];
 }
 
 /** Namen der Bilder, die im HTML stehen, aber nicht hochgeladen sind */

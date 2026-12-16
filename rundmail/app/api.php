@@ -48,17 +48,22 @@ try {
             ]);
 
         case 'live':   // Vorschau des (noch ungespeicherten) Textes auf der Seite „Mailtext“
-            $e = ['anrede' => 'Frau', 'ap' => 'Müller', 'absender' => 'TM', 'email' => ''] + array_fill_keys(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'], 0);
-            $alt = [];
-            foreach (['text', 'anrede_frau'] as $k) {
-                $alt[$k] = setting($k);
+            $e = (int)($_POST['id'] ?? 0) > 0 ? empfaenger_get((int)$_POST['id']) : null;
+            $bsp = [];
+            foreach (zusatzfelder() as $zn) {
+                $bsp[$zn] = '[' . $zn . ']';
             }
+            $e = $e ?? ['anrede' => 'Frau', 'ap' => 'Müller', 'kunde' => 'Beispiel e. V.', 'absender' => 'TM', 'email' => '',
+                        'extra' => json_encode($bsp, JSON_UNESCAPED_UNICODE)];
             db()->beginTransaction();
-            setting_set('text', (string)($_POST['text'] ?? ''));
-            setting_set('anrede_frau', (string)($_POST['anrede_frau'] ?? $alt['anrede_frau']));
+            foreach (['text', 'betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz'] as $k) {
+                if (isset($_POST[$k])) {
+                    setting_set($k, (string)$_POST[$k]);
+                }
+            }
             $m = mail_bauen($e);
             db()->rollBack();
-            antwort(['html' => html_fuer_vorschau($m['html'])]);
+            antwort(['html' => html_fuer_vorschau($m['html']), 'betreff' => $m['betreff'], 'anrede' => anrede_fuer($e)]);
 
         case 'liste':
             $modus = $_POST['modus'] === 'alle' ? 'alle' : 'faellig';
