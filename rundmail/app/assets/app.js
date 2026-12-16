@@ -209,8 +209,10 @@
       status.textContent = (stop ? 'Angehalten. ' : 'Fertig. ') + ok + ' gesendet' + (fehler ? ', ' + fehler + ' Fehler (siehe Protokoll)' : '') + '.';
       if (ok + fehler > 0) {
         const b = await api('lauf_ende', { lauf });
-        const n = b.bericht ? Object.keys(b.bericht).length : 0;
-        if (n) status.textContent += ' Protokoll an ' + n + ' Absender gemailt.';
+        const werte = b.bericht ? Object.values(b.bericht) : [];
+        const ok = werte.filter((v) => v === 'ok').length;
+        if (ok) status.textContent += ' Protokoll an ' + ok + ' Absender gemailt.';
+        if (werte.length > ok) status.textContent += ' Protokoll-Mail konnte nicht verschickt werden.';
       }
       start.disabled = false; stopBtn.hidden = true;
       const neu = document.createElement('a'); neu.href = 'index.php'; neu.className = 'btn'; neu.textContent = 'Übersicht aktualisieren';
@@ -270,3 +272,12 @@
     location.reload();
   }));
 })();
+
+// Protokoll: fehlgeschlagene Mail erneut senden
+document.querySelectorAll('[data-erneut]').forEach((b) => b.addEventListener('click', async () => {
+  b.disabled = true; b.textContent = 'Sende …';
+  const fd = new FormData(); fd.append('aktion', 'erneut'); fd.append('id', b.dataset.erneut);
+  const r = await fetch('api.php', { method: 'POST', body: fd, headers: { 'X-CSRF': document.body.dataset.csrf } }).then((x) => x.json()).catch(() => ({ fehler: 'Serverfehler' }));
+  if (r.ok) { location.reload(); return; }
+  alert(r.fehler || 'Fehler'); b.disabled = false; b.textContent = 'Erneut senden';
+}));

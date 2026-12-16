@@ -115,6 +115,7 @@ Auf **Adressen → CSV exportieren** klicken, die Datei in Excel öffnen, Adress
 
 - Während des Versands das Browserfenster offen lassen. „Anhalten“ stoppt nach der aktuellen Mail. Wer schon versendet wurde, ist danach nicht mehr fällig, ihr könnt also einfach später weitermachen.
 - Viele Hoster begrenzen die Zahl der Mails pro Stunde. Bei sehr großen Verteilern ggf. `pause_nach` / `pause_sekunden` in `config.php` anpassen.
-- Jede Mail (auch Fehler) steht unter **Protokoll**.
+- Jede Mail (auch Fehler) steht unter **Protokoll**. Bei einer fehlgeschlagenen Mail gibt es dort den Knopf **„Erneut senden“**.
+- Verbindungsprobleme zum Mailserver (z. B. „Temporary failure in name resolution“) versucht Rundmail automatisch bis zu 3-mal mit kurzer Pause, bevor es einen Fehler meldet.
 
 Versand über [PHPMailer](https://github.com/PHPMailer/PHPMailer) (LGPL, liegt in `lib/PHPMailer`).
