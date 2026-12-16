@@ -39,6 +39,20 @@ Hinweise:
 - Wenn ein Reverse Proxy (z. B. der QNAP-eigene, Nginx Proxy Manager oder Traefik) schon andere Container nach außen bringt, kann Rundmail genauso eingehängt werden. Dann am besten nur über https und nicht offen ins Internet stellen.
 - Updates: neue Dateien nach `…/rundmail/app` kopieren und den Container neu starten. Die Daten bleiben erhalten.
 
+## Anrede und Felder aus der Adressliste
+
+In Betreff, Anrede und Mailtext können Felder des Empfängers eingesetzt werden. Auf der Seite **Mailtext** fügen die Knöpfe sie an der Cursor-Position ein:
+
+| Platzhalter | wird ersetzt durch |
+|---|---|
+| `{Ansprechpartner}` | Spalte „AP“ / Ansprechpartner |
+| `{Kunde}` | Spalte „Kunde“ |
+| `{Anrede}` | „Herr“ oder „Frau“ (bei „sonstig“ leer) |
+
+Beispiele: `Liebe {Ansprechpartner},` · `Sehr geehrter Herr {Ansprechpartner},` · `Hallo liebes Team von {Kunde},`
+
+Reihenfolge, wenn Felder fehlen: Anrede für „Herr“/„Frau“ → bei leerem Feld die Anrede für „sonstig“ → ist auch dort ein Feld leer, die **Ersatz-Anrede** (ohne Felder). Die Vorschau lässt sich für jeden Empfänger einzeln anzeigen.
+
 ## Zeitgesteuert senden & Protokoll
 
 - **Versand → 3. Zeitgesteuert senden:** Datum/Uhrzeit wählen, oben „Fällige“ oder „Alle markierten“ auswählen, „Versand planen“. Die QNAP verschickt dann selbst – der eigene Rechner muss nicht an sein. Geplante Versände lassen sich bis zum Start abbrechen (und während des Laufs anhalten).

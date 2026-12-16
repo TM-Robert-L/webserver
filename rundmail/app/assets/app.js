@@ -59,13 +59,38 @@
     document.querySelectorAll('[data-bild]').forEach((b) =>
       b.addEventListener('click', () => einfuegen('<img src="bilder/' + b.dataset.bild + '">|')));
 
+    // Platzhalter: in das Feld einsetzen, in dem zuletzt der Cursor stand
+    let ziel = form.anrede_herr;
+    form.querySelectorAll('[data-ziel]').forEach((el) => el.addEventListener('focus', () => {
+      form.querySelectorAll('[data-ziel]').forEach((x) => x.classList.remove('ziel-aktiv'));
+      el.classList.add('ziel-aktiv');
+      ziel = el;
+    }));
+    document.querySelectorAll('[data-platzhalter]').forEach((b) => b.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();   // Cursor im Feld lassen
+      const s = ziel.selectionStart ?? ziel.value.length, e = ziel.selectionEnd ?? s;
+      ziel.setRangeText(b.dataset.platzhalter, s, e, 'end');
+      ziel.focus();
+      ziel.dispatchEvent(new Event('input', { bubbles: true }));
+    }));
+
     const frame = $('#live-vorschau');
-    let timer;
+    const fuer = $('#vorschau-fuer');
+    let timer, nr = 0;
     const aktualisieren = async () => {
-      const r = await api('live', { text: ta.value, anrede_frau: form.anrede_frau.value });
+      const meine = ++nr;
+      const r = await api('live', {
+        id: fuer ? fuer.value : 0, text: ta.value, betreff: form.betreff.value,
+        anrede_herr: form.anrede_herr.value, anrede_frau: form.anrede_frau.value,
+        anrede_sonst: form.anrede_sonst.value, anrede_ersatz: form.anrede_ersatz.value,
+      });
+      if (meine !== nr) return;   // eine neuere Vorschau ist schon unterwegs
       if (r.html) frame.srcdoc = r.html;
+      if ($('#anrede-probe')) $('#anrede-probe').textContent = r.anrede || '(leer)';
+      if ($('#betreff-probe')) $('#betreff-probe').textContent = r.betreff || '(leer)';
     };
     form.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(aktualisieren, 400); });
+    if (fuer) fuer.addEventListener('change', aktualisieren);
     aktualisieren();
 
     window.anhangHoch = (slot) => {

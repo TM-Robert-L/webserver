@@ -157,3 +157,9 @@ legend { font-size: .88rem; color: var(--leise); padding: 0 .3rem; }
 .login-logo { text-align: center; margin-bottom: 1rem; }
 .login-logo .logo-bild { padding: 0; }
 .login-logo img { height: 60px; }
+
+/* Platzhalter-Knöpfe */
+.platzhalter { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: -.2rem 0 .4rem; }
+.platzhalter button { border: 1px solid var(--akzent); color: var(--akzent); background: #f2f7fd; border-radius: 20px; padding: .25rem .75rem; cursor: pointer; font: inherit; font-size: .85rem; }
+.platzhalter button:hover { background: #e3eefb; }
+input.ziel-aktiv, textarea.ziel-aktiv { border-color: var(--akzent); }

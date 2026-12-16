@@ -43,7 +43,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $zurueck = 'index.php?p=' . urlencode($seite);
     switch ($aktion) {
         case 'text':
-            foreach (['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'text'] as $k) {
+            foreach (['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz', 'text'] as $k) {
                 setting_set($k, (string)($p[$k] ?? ''));
             }
             for ($i = 1; $i <= ANHANG_SLOTS; $i++) {
@@ -366,13 +366,22 @@ function seite_text(): void
         <div class="raster-text">
             <div>
                 <section class="karte">
-                    <label>Betreff <input name="betreff" id="f-betreff" value="<?= h(setting('betreff')) ?>"></label>
+                    <label>Betreff <input name="betreff" id="f-betreff" data-ziel value="<?= h(setting('betreff')) ?>"></label>
+                    <h2 style="margin-top:1rem">Anrede</h2>
                     <div class="raster3">
-                        <label>Anrede „Herr“ <input name="anrede_herr" value="<?= h(setting('anrede_herr')) ?>"></label>
-                        <label>Anrede „Frau“ <input name="anrede_frau" value="<?= h(setting('anrede_frau')) ?>"></label>
-                        <label>Anrede sonstige <input name="anrede_sonst" value="<?= h(setting('anrede_sonst')) ?>"></label>
+                        <label>bei Anrede „Herr“ <input name="anrede_herr" data-ziel value="<?= h(setting('anrede_herr')) ?>" placeholder="z. B. Lieber {Ansprechpartner},"></label>
+                        <label>bei Anrede „Frau“ <input name="anrede_frau" data-ziel value="<?= h(setting('anrede_frau')) ?>" placeholder="z. B. Liebe {Ansprechpartner},"></label>
+                        <label>bei „sonstig“ <input name="anrede_sonst" data-ziel value="<?= h(setting('anrede_sonst')) ?>" placeholder="z. B. Hallo {Kunde},"></label>
                     </div>
-                    <p class="leise klein">Bei Herr/Frau wird der Ansprechpartner angehängt: „<?= h(setting('anrede_frau')) ?> Müller,“. Sonst steht nur die Anrede allein.</p>
+                    <label style="max-width:33%">wenn ein Feld leer ist (ohne Felder) <input name="anrede_ersatz" value="<?= h(setting('anrede_ersatz', 'Hallo zusammen,')) ?>" placeholder="z. B. Hallo zusammen,"></label>
+                    <div class="platzhalter">
+                        <span class="leise klein">Feld aus der Adressliste einsetzen:</span>
+                        <button type="button" data-platzhalter="{Ansprechpartner}">Ansprechpartner</button>
+                        <button type="button" data-platzhalter="{Kunde}">Kunde</button>
+                        <button type="button" data-platzhalter="{Anrede}">Herr / Frau</button>
+                    </div>
+                    <p class="leise klein">Der Knopf setzt das Feld dort ein, wo zuletzt der Cursor stand – in Betreff, Anrede oder Text. Beispiele: <code>Liebe {Ansprechpartner},</code> · <code>Sehr geehrte Frau {Ansprechpartner},</code> · <code>Hallo liebes Team von {Kunde},</code>. Fehlt bei „Herr“/„Frau“ ein verwendetes Feld, gilt die Anrede für „sonstig“; fehlt auch dort etwas, die Ersatz-Anrede.</p>
+                    <p class="leise klein">So sieht die Anrede gerade aus: <b id="anrede-probe">…</b></p>
                 </section>
                 <section class="karte">
                     <div class="werkzeuge" id="werkzeuge">
@@ -383,7 +392,7 @@ function seite_text(): void
                         <button type="button" data-tag='&nbsp;&nbsp;&nbsp;&nbsp;&#10003; |'>✓ Einrückung</button>
                         <button type="button" data-tag='<a href="https://">|</a>'>Link</button>
                     </div>
-                    <textarea name="text" id="f-text" rows="22" spellcheck="true"><?= h(setting('text')) ?></textarea>
+                    <textarea name="text" id="f-text" data-ziel rows="22" spellcheck="true"><?= h(setting('text')) ?></textarea>
                     <p class="leise klein">Jede Zeile wird eine Zeile in der Mail, leere Zeilen werden Abstände. HTML ist erlaubt (wie in der Excel-Vorlage).</p>
                 </section>
                 <section class="karte" id="anhaenge">
@@ -407,7 +416,16 @@ function seite_text(): void
             </div>
             <div>
                 <section class="karte klebt">
-                    <h2>Vorschau <small class="leise">(Beispiel: Frau Müller)</small></h2>
+                    <h2>Vorschau</h2>
+                    <label>Vorschau für
+                        <select id="vorschau-fuer">
+                            <option value="0">Beispiel: Frau Müller, Beispiel e. V.</option>
+                            <?php foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $ve): ?>
+                                <option value="<?= (int)$ve['id'] ?>"><?= h(empf_label($ve)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </label>
+                    <p class="leise klein" style="margin:-.3rem 0 .6rem">Betreff: <b id="betreff-probe">…</b></p>
                     <iframe id="live-vorschau" sandbox="allow-same-origin"></iframe>
                 </section>
                 <section class="karte" id="bilder">
@@ -701,7 +719,7 @@ function seite_kopf(string $titel, string $aktiv, bool $nav = true): void
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title><?= h($titel) ?> · Rundmail</title>
-    <link rel="stylesheet" href="assets/style.css?v=2">
+    <link rel="stylesheet" href="assets/style.css?v=3">
 </head>
 <body data-csrf="<?= h(csrf()) ?>" data-pause-nach="<?= max(1, (int)cfg('pause_nach')) ?>" data-pause-sek="<?= (int)cfg('pause_sekunden') ?>">
 <?php if ($nav): ?>
@@ -725,7 +743,7 @@ function seite_fuss(): void
 {
     ?>
 </main>
-<script src="assets/app.js?v=3"></script>
+<script src="assets/app.js?v=4"></script>
 </body>
 </html>
 <?php
