@@ -27,6 +27,39 @@
       tr.children[tr.children.length - 2].textContent = r.naechste;
     });
   });
+  // „Alle markieren“: Kopf-Häkchen spiegelt den Zustand der sichtbaren Zeilen
+  const alle = $('#alle-versenden');
+  const sichtbareVersenden = () => [...document.querySelectorAll('#adress-tabelle tbody tr')]
+    .filter((tr) => !tr.hidden).map((tr) => tr.querySelector('.toggle[data-feld=versenden]')).filter(Boolean);
+  const kopfAktualisieren = () => {
+    if (!alle) return;
+    const cbs = sichtbareVersenden(), an = cbs.filter((c) => c.checked).length;
+    alle.checked = cbs.length > 0 && an === cbs.length;
+    alle.indeterminate = an > 0 && an < cbs.length;
+    alle.disabled = cbs.length === 0;
+  };
+  if (alle) {
+    kopfAktualisieren();
+    document.querySelectorAll('#adress-tabelle .toggle[data-feld=versenden]').forEach((cb) => cb.addEventListener('change', () => setTimeout(kopfAktualisieren, 0)));
+    alle.addEventListener('change', async () => {
+      const wert = alle.checked;
+      const cbs = sichtbareVersenden().filter((c) => c.checked !== wert);
+      if (!cbs.length) return kopfAktualisieren();
+      const ids = cbs.map((c) => c.closest('tr').dataset.id);
+      alle.disabled = true;
+      const r = await api('umschalten_viele', { ids: ids.join(','), wert: wert ? '1' : '0' });
+      alle.disabled = false;
+      if (r.fehler) { alert(r.fehler); return kopfAktualisieren(); }
+      cbs.forEach((c) => {
+        const tr = c.closest('tr'), z = r.zeilen[tr.dataset.id];
+        if (!z) return;
+        c.checked = wert;
+        tr.classList.toggle('faellig', !!z.faellig);
+        tr.children[tr.children.length - 2].textContent = z.naechste;
+      });
+      kopfAktualisieren();
+    });
+  }
   const suche = $('#suche');
   if (suche) {
     suche.addEventListener('input', () => {
@@ -34,6 +67,7 @@
       document.querySelectorAll('#adress-tabelle tbody tr').forEach((tr) => {
         tr.hidden = q && !tr.textContent.toLowerCase().includes(q);
       });
+      kopfAktualisieren();
     });
   }
 

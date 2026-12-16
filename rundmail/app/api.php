@@ -21,6 +21,20 @@ csrf_check();
 session_write_close();   // Sitzung freigeben, damit parallele Anfragen nicht blockieren
 
 $aktion = $_POST['aktion'] ?? '';
+$K = ansicht();   // Liste, die gerade bearbeitet wird
+
+/** Empfänger laden und prüfen, ob der angemeldete User ihn bearbeiten darf */
+function empf_mit_recht(int $id): array
+{
+    $e = empfaenger_get($id);
+    if (!$e) {
+        antwort(['fehler' => 'Empfänger nicht gefunden'], 404);
+    }
+    if (!darf_empf($e)) {
+        antwort(['fehler' => 'Dieser Empfänger gehört nicht zu deiner Liste.'], 403);
+    }
+    return $e;
+}
 
 try {
     switch ($aktion) {
@@ -29,15 +43,31 @@ try {
             if (!preg_match('/^(a[1-6]|versenden)$/', $feld)) {
                 antwort(['fehler' => 'Ungültiges Feld'], 400);
             }
+            empf_mit_recht((int)$_POST['id']);
             db()->prepare("UPDATE empfaenger SET $feld = ? WHERE id = ?")->execute([$_POST['wert'] === '1' ? 1 : 0, (int)$_POST['id']]);
             $e = empfaenger_get((int)$_POST['id']);
             antwort(['ok' => true, 'faellig' => $e ? ist_faellig($e) : false, 'naechste' => $e ? naechster_termin($e) : '']);
 
-        case 'vorschau':
-            $e = empfaenger_get((int)$_POST['id']);
-            if (!$e) {
-                antwort(['fehler' => 'Empfänger nicht gefunden'], 404);
+        case 'umschalten_viele':   // „alle markieren“: Versenden für mehrere Empfänger an/aus
+            $wert = ($_POST['wert'] ?? '') === '1' ? 1 : 0;
+            $ids = array_map('intval', array_filter(explode(',', (string)($_POST['ids'] ?? ''))));
+            $erg = [];
+            $up = db()->prepare('UPDATE empfaenger SET versenden = ? WHERE id = ?');
+            db()->beginTransaction();
+            foreach ($ids as $id) {
+                $e = empfaenger_get($id);
+                if (!$e || !darf_empf($e)) {
+                    continue;
+                }
+                $up->execute([$wert, $id]);
+                $e['versenden'] = $wert;
+                $erg[$id] = ['faellig' => ist_faellig($e), 'naechste' => naechster_termin($e)];
             }
+            db()->commit();
+            antwort(['ok' => true, 'zeilen' => $erg]);
+
+        case 'vorschau':
+            $e = empf_mit_recht((int)$_POST['id']);
             $m = mail_bauen($e);
             antwort([
                 'betreff' => $m['betreff'],
@@ -48,17 +78,17 @@ try {
             ]);
 
         case 'live':   // Vorschau des (noch ungespeicherten) Textes auf der Seite „Mailtext“
-            $e = (int)($_POST['id'] ?? 0) > 0 ? empfaenger_get((int)$_POST['id']) : null;
+            $e = (int)($_POST['id'] ?? 0) > 0 ? empf_mit_recht((int)$_POST['id']) : null;
             $bsp = [];
             foreach (zusatzfelder() as $zn) {
                 $bsp[$zn] = '[' . $zn . ']';
             }
-            $e = $e ?? ['anrede' => 'Frau', 'ap' => 'Müller', 'kunde' => 'Beispiel e. V.', 'absender' => 'TM', 'email' => '',
+            $e = $e ?? ['anrede' => 'Frau', 'ap' => 'Müller', 'kunde' => 'Beispiel e. V.', 'absender' => $K, 'email' => '',
                         'extra' => json_encode($bsp, JSON_UNESCAPED_UNICODE)];
             db()->beginTransaction();
-            foreach (['text', 'betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz'] as $k) {
+            foreach (TEXT_EINSTELLUNGEN as $k) {
                 if (isset($_POST[$k])) {
-                    setting_set($k, (string)$_POST[$k]);
+                    ts_set($k, empf_kuerzel($e), (string)$_POST[$k]);   // nur für die Vorschau, wird gleich zurückgerollt
                 }
             }
             $m = mail_bauen($e);
@@ -67,14 +97,11 @@ try {
 
         case 'liste':
             $modus = $_POST['modus'] === 'alle' ? 'alle' : 'faellig';
-            antwort(['ids' => array_column(empfaenger_liste($modus), 'id')]);
+            antwort(['ids' => array_column(empfaenger_liste($modus, $K), 'id')]);
 
         case 'senden':
             $modus = $_POST['modus'] === 'alle' ? 'alle' : 'faellig';
-            $e = empfaenger_get((int)$_POST['id']);
-            if (!$e) {
-                antwort(['fehler' => 'Empfänger nicht gefunden']);
-            }
+            $e = empf_mit_recht((int)$_POST['id']);
             $lauf = preg_replace('/[^0-9a-f-]/', '', (string)($_POST['lauf'] ?? ''));
             // prüft nochmal, ob fällig – verhindert doppelten Versand, wenn zwei Fenster offen sind
             $r = versand_einzeln($e, $modus, $lauf);
@@ -103,29 +130,32 @@ try {
             if ($zeit < date('Y-m-d H:i')) {
                 antwort(['fehler' => 'Der Zeitpunkt liegt in der Vergangenheit.']);
             }
-            db()->prepare('INSERT INTO planung (zeit, modus, erstellt) VALUES (?,?,?)')->execute([$zeit, $modus, date('Y-m-d H:i:s')]);
+            db()->prepare('INSERT INTO planung (zeit, modus, erstellt, absender) VALUES (?,?,?,?)')->execute([$zeit, $modus, date('Y-m-d H:i:s'), $K]);
             antwort(['ok' => true]);
 
         case 'plan_weg':
-            db()->prepare("UPDATE planung SET status = 'abgebrochen' WHERE id = ? AND status IN ('geplant','laeuft')")->execute([(int)$_POST['id']]);
+            db()->prepare("UPDATE planung SET status = 'abgebrochen' WHERE id = ? AND status IN ('geplant','laeuft') AND (lower(absender) = lower(?) OR ?)")
+                ->execute([(int)$_POST['id'], ich(), ist_admin() ? 1 : 0]);
             antwort(['ok' => true]);
 
         case 'bericht_schalter':
-            setting_set('bericht_an_absender', ($_POST['wert'] ?? '') === '1' ? '1' : '0');
+            if (ist_admin()) {
+                setting_set('bericht_an_absender', ($_POST['wert'] ?? '') === '1' ? '1' : '0');
+            }
             antwort(['ok' => true]);
 
         case 'test':
-            $e = empfaenger_get((int)$_POST['id']);
+            $e = empf_mit_recht((int)$_POST['id']);
             $an = trim((string)$_POST['an']);
-            if (!$e || !filter_var($an, FILTER_VALIDATE_EMAIL)) {
+            if (!filter_var($an, FILTER_VALIDATE_EMAIL)) {
                 antwort(['fehler' => 'Bitte Empfänger und gültige Testadresse angeben.']);
             }
             try {
                 mail_senden($e, [$an]);
-                log_eintrag((int)$e['id'], $an, 'test', 'ok');
+                log_eintrag((int)$e['id'], $an, 'test', 'ok', '', '', empf_kuerzel($e));
                 antwort(['ok' => true]);
             } catch (Throwable $ex) {
-                log_eintrag((int)$e['id'], $an, 'test', 'fehler', $ex->getMessage());
+                log_eintrag((int)$e['id'], $an, 'test', 'fehler', $ex->getMessage(), '', empf_kuerzel($e));
                 antwort(['fehler' => $ex->getMessage()]);
             }
 
@@ -133,7 +163,7 @@ try {
             $st = db()->prepare('SELECT * FROM absender WHERE id = ?');
             $st->execute([(int)$_POST['id']]);
             $a = $st->fetch();
-            if (!$a) {
+            if (!$a || (!ist_admin() && strcasecmp($a['kuerzel'], ich()) !== 0)) {
                 antwort(['fehler' => 'Absender nicht gefunden']);
             }
             $smtp = new PHPMailer\PHPMailer\SMTP();

@@ -15,11 +15,11 @@ if ($seite === 'logout') {
 if (!eingeloggt()) {
     $fehler = '';
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        if (login_pruefen((string)($_POST['pw'] ?? ''))) {
+        if (login_pruefen((string)($_POST['benutzer'] ?? ''), (string)($_POST['pw'] ?? ''))) {
             header('Location: index.php');
             exit;
         }
-        $fehler = 'Passwort falsch.';
+        $fehler = 'Benutzer oder Passwort falsch.';
     }
     seite_kopf('Anmelden', '', false); ?>
     <form method="post" class="karte login">
@@ -29,12 +29,30 @@ if (!eingeloggt()) {
             <p class="hinweis warn">Bitte zuerst in <code>config.php</code> ein eigenes Passwort eintragen.</p>
         <?php endif; ?>
         <?php if ($fehler): ?><p class="hinweis fehler"><?= h($fehler) ?></p><?php endif; ?>
-        <label>Passwort <input type="password" name="pw" autofocus required></label>
+        <label>Benutzer <input name="benutzer" autocomplete="username" placeholder="Kürzel, z. B. TM – oder admin" value="<?= h($_POST['benutzer'] ?? '') ?>" autofocus></label>
+        <label>Passwort <input type="password" name="pw" autocomplete="current-password" required></label>
         <button class="btn primaer">Anmelden</button>
     </form>
     <?php seite_fuss();
     exit;
 }
+
+// Admin: Liste umschalten
+if (isset($_GET['ansicht']) && ist_admin()) {
+    $_SESSION['ansicht'] = (string)$_GET['ansicht'];
+    header('Location: index.php?p=' . urlencode($seite === 'adresse' ? 'adressen' : $seite));
+    exit;
+}
+// Ein User, dessen Absender gelöscht wurde, wird abgemeldet
+if (!ist_admin()) {
+    $eigen = absender_get(ich());
+    if (!$eigen || strcasecmp((string)$eigen['kuerzel'], ich()) !== 0) {
+        $_SESSION = [];
+        header('Location: index.php');
+        exit;
+    }
+}
+$K = ansicht();   // Kürzel der Liste, die gerade bearbeitet wird
 
 // ------------------------------------------------------------ Aktionen (POST)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -43,26 +61,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $zurueck = 'index.php?p=' . urlencode($seite);
     switch ($aktion) {
         case 'text':
-            foreach (['betreff', 'anrede_herr', 'anrede_frau', 'anrede_sonst', 'anrede_ersatz', 'text'] as $k) {
-                setting_set($k, (string)($p[$k] ?? ''));
-            }
-            for ($i = 1; $i <= ANHANG_SLOTS; $i++) {
-                if (isset($p["anhang_name_$i"])) {
-                    db()->prepare('UPDATE anhaenge SET bezeichnung = ? WHERE slot = ?')->execute([trim($p["anhang_name_$i"]), $i]);
+            foreach (TEXT_EINSTELLUNGEN as $k) {
+                if (isset($p[$k])) {
+                    ts_set($k, $K, (string)$p[$k]);
                 }
             }
-            flash('Mailtext gespeichert.');
+            flash("Mailtext für {$K} gespeichert.");
             break;
 
         case 'anhang_hoch':
             $slot = (int)($p['slot'] ?? 0);
             $f = $_FILES['datei'] ?? null;
             if ($slot >= 1 && $slot <= ANHANG_SLOTS && $f && $f['error'] === UPLOAD_ERR_OK) {
-                anhang_loeschen($slot);
+                anhang_loeschen($K, $slot);
                 $orig = sicherer_dateiname($f['name']);
                 $ziel = $slot . '-' . bin2hex(random_bytes(6)) . '-' . $orig;
                 move_uploaded_file($f['tmp_name'], data_dir() . '/anhaenge/' . $ziel);
-                db()->prepare('UPDATE anhaenge SET datei = ?, originalname = ? WHERE slot = ?')->execute([$ziel, $orig, $slot]);
+                anhang_setzen($K, $slot, $ziel, $orig);
                 flash("Anhang „{$orig}“ hochgeladen.");
             } else {
                 flash('Upload fehlgeschlagen' . upload_fehler($f), 'fehler');
@@ -71,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
 
         case 'anhang_weg':
-            anhang_loeschen((int)$p['slot']);
+            anhang_loeschen($K, (int)$p['slot']);
             flash('Anhang entfernt.');
             $zurueck .= '#anhaenge';
             break;
@@ -102,28 +117,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $zurueck = 'index.php?p=adresse&id=' . (int)($p['id'] ?? 0);
                 break;
             }
+            if (!empty($p['id']) && !darf_empf(empfaenger_get((int)$p['id']))) {
+                flash('Keine Berechtigung für diesen Empfänger.', 'fehler');
+                $zurueck = 'index.php?p=adressen';
+                break;
+            }
+            if (!ist_admin() || trim((string)($p['absender'] ?? '')) === '') {
+                $p['absender'] = $K;              // User: immer die eigene Liste
+            }
             empfaenger_save($p);
             flash('Empfänger gespeichert.');
             $zurueck = 'index.php?p=adressen';
             break;
 
         case 'empf_weg':
-            db()->prepare('DELETE FROM empfaenger WHERE id = ?')->execute([(int)$p['id']]);
-            flash('Empfänger gelöscht.');
+            if (darf_empf(empfaenger_get((int)$p['id']))) {
+                db()->prepare('DELETE FROM empfaenger WHERE id = ?')->execute([(int)$p['id']]);
+                flash('Empfänger gelöscht.');
+            }
             $zurueck = 'index.php?p=adressen';
             break;
 
         case 'import':
             $f = $_FILES['csv'] ?? null;
             if ($f && $f['error'] === UPLOAD_ERR_OK) {
-                $erg = csv_import($f['tmp_name'], !empty($p['ersetzen']));
-                flash($erg['anzahl'] . ' Empfänger importiert.' . ($erg['felder'] ? ' Zusatzfelder: ' . implode(', ', $erg['felder']) . '.' : ''));
+                $erg = csv_import($f['tmp_name'], !empty($p['ersetzen']), $K);
+                flash($erg['anzahl'] . " Empfänger in die Liste {$K} importiert." . ($erg['felder'] ? ' Zusatzfelder: ' . implode(', ', $erg['felder']) . '.' : ''));
                 if (!in_array('email', $erg['erkannt'], true)) {
                     flash('Keine E-Mail-Spalte erkannt. Die Spalte sollte „eMail“, „E-Mail“ oder „Email“ heißen.', 'fehler');
                 }
             } else {
                 flash('Bitte eine CSV-Datei auswählen.', 'fehler');
             }
+            $zurueck = 'index.php?p=adressen';
+            break;
+
+        case 'liste_leeren':
+            $st = db()->prepare('DELETE FROM empfaenger WHERE lower(absender) = lower(?)');
+            $st->execute([$K]);
+            flash($st->rowCount() . " Adressen aus der Liste {$K} gelöscht.");
             $zurueck = 'index.php?p=adressen';
             break;
 
@@ -148,7 +180,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         case 'abs':
             $id = (int)($p['id'] ?? 0);
-            $k = trim((string)$p['kuerzel']);
+            $eigen = absender_get(ich());
+            if (!ist_admin() && (!$eigen || $id !== (int)$eigen['id'])) {
+                flash('Du kannst nur dein eigenes Postfach bearbeiten.', 'fehler');
+                $zurueck = 'index.php?p=absender';
+                break;
+            }
+            $altAbs = null;
+            if ($id) {
+                $st = db()->prepare('SELECT * FROM absender WHERE id = ?');
+                $st->execute([$id]);
+                $altAbs = $st->fetch() ?: null;
+            }
+            $k = ist_admin() ? trim((string)($p['kuerzel'] ?? '')) : (string)($altAbs['kuerzel'] ?? '');
+            if (!preg_match('/^[A-Za-z0-9_-]{1,20}$/', $k) || strcasecmp($k, 'admin') === 0) {
+                flash('Das Kürzel darf nur Buchstaben, Ziffern, - und _ enthalten (max. 20 Zeichen) und nicht „admin“ heißen.', 'fehler');
+                $zurueck = 'index.php?p=absender&' . ($id ? 'id=' . $id : 'neu=1');
+                break;
+            }
             $mail = trim((string)$p['email']);
             if ($k === '' || !filter_var($mail, FILTER_VALIDATE_EMAIL)) {
                 flash('Kürzel und gültige E-Mail-Adresse sind nötig.', 'fehler');
@@ -174,7 +223,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (($p['smtp_pass'] ?? '') !== '') {
                     db()->prepare('UPDATE absender SET smtp_pass=? WHERE id=?')->execute([$p['smtp_pass'], $id]);
                 }
-                flash('Absender gespeichert.');
+                if (($p['login_pw'] ?? '') !== '') {
+                    if (mb_strlen((string)$p['login_pw']) < 8) {
+                        flash('Das Login-Passwort muss mindestens 8 Zeichen haben – es wurde nicht geändert.', 'fehler');
+                    } else {
+                        db()->prepare('UPDATE absender SET login_hash=? WHERE id=?')->execute([password_hash((string)$p['login_pw'], PASSWORD_DEFAULT), $id]);
+                    }
+                }
+                if (ist_admin()) {
+                    db()->prepare('UPDATE absender SET ist_admin=? WHERE id=?')->execute([!empty($p['ist_admin']) ? 1 : 0, $id]);
+                    if (!empty($p['login_sperren'])) {
+                        db()->prepare("UPDATE absender SET login_hash='' WHERE id=?")->execute([$id]);
+                    }
+                }
+                if ($altAbs && $altAbs['kuerzel'] !== $k) {
+                    kuerzel_umbenennen($altAbs['kuerzel'], $k);
+                    foreach (['wer', 'ansicht'] as $sk) {
+                        if (strcasecmp((string)($_SESSION[$sk] ?? ''), $altAbs['kuerzel']) === 0) {
+                            $_SESSION[$sk] = $k;
+                        }
+                    }
+                }
+                flash('Gespeichert.');
             } catch (PDOException $ex) {
                 flash('Das Kürzel gibt es schon.', 'fehler');
             }
@@ -182,8 +252,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
 
         case 'abs_weg':
-            db()->prepare('DELETE FROM absender WHERE id = ?')->execute([(int)$p['id']]);
-            flash('Absender gelöscht.');
+            if (!ist_admin()) {
+                break;
+            }
+            $st = db()->prepare('SELECT kuerzel FROM absender WHERE id = ?');
+            $st->execute([(int)$p['id']]);
+            $wk = (string)$st->fetchColumn();
+            $n = db()->prepare('SELECT COUNT(*) FROM empfaenger WHERE lower(absender) = lower(?)');
+            $n->execute([$wk]);
+            if ((int)$n->fetchColumn() > 0) {
+                flash("{$wk} hat noch Adressen. Bitte zuerst die Adressliste von {$wk} leeren.", 'fehler');
+            } else {
+                db()->prepare('DELETE FROM absender WHERE id = ?')->execute([(int)$p['id']]);
+                flash("Absender {$wk} gelöscht.");
+            }
             $zurueck = 'index.php?p=absender';
             break;
 
@@ -203,7 +285,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
 
         case 'log_leeren':
-            db()->exec('DELETE FROM log');
+            if (ist_admin()) {
+                db()->exec('DELETE FROM log');
+            } else {
+                db()->prepare('DELETE FROM log WHERE lower(absender) = lower(?)')->execute([$K]);
+            }
             flash('Protokoll geleert.');
             break;
     }
@@ -218,7 +304,7 @@ if ($seite === 'export') {
 
 // ------------------------------------------------------------ Seiten
 $titel = ['versand' => 'Versand', 'text' => 'Mailtext', 'adressen' => 'Adressen', 'adresse' => 'Adressen',
-          'absender' => 'Absender', 'protokoll' => 'Protokoll'][$seite] ?? 'Versand';
+          'absender' => ist_admin() ? 'Absender & User' : 'Mein Postfach', 'protokoll' => 'Protokoll'][$seite] ?? 'Versand';
 seite_kopf($titel, $seite);
 
 switch ($seite) {
@@ -235,37 +321,38 @@ seite_fuss();
 
 function seite_versand(): void
 {
-    $faellig = empfaenger_liste('faellig');
-    $alle = empfaenger_liste('alle');
-    $gesamt = (int)db()->query('SELECT COUNT(*) FROM empfaenger')->fetchColumn();
-    $erster = db()->query("SELECT * FROM empfaenger WHERE email <> '' ORDER BY nr, id LIMIT 1")->fetch();
-    $absender = db()->query('SELECT * FROM absender ORDER BY id LIMIT 1')->fetch();
-    $ohnePw = db()->query("SELECT kuerzel FROM absender WHERE smtp_pass = ''")->fetchAll(PDO::FETCH_COLUMN);
+    $K = ansicht();
+    $faellig = empfaenger_liste('faellig', $K);
+    $alle = empfaenger_liste('alle', $K);
+    $liste = liste_von($K);
+    $gesamt = count($liste);
+    $absender = absender_get($K);
+    $ohnePw = ($absender && $absender['smtp_pass'] === '') ? [$K] : [];
     $ohneServer = [];
-    foreach (db()->query('SELECT * FROM absender') as $ab) {
-        [$sh] = smtp_absender($ab);
+    if ($absender) {
+        [$sh] = smtp_absender($absender);
         if ($sh === '' || $sh === 'smtp.example.de') {
-            $ohneServer[] = $ab['kuerzel'];
+            $ohneServer[] = $K;
         }
     }
-    $bildFehlt = bilder_fehlend(setting('text'));
+    $bildFehlt = bilder_fehlend(ts('text', $K));
     ?>
     <div class="kopfzeile">
         <div>
-            <h1><?= h(setting('betreff')) ?: '<span class="leise">(kein Betreff)</span>' ?></h1>
+            <h1><?= h(ts('betreff', $K)) ?: '<span class="leise">(kein Betreff)</span>' ?></h1>
             <p class="leise"><?= $gesamt ?> Adressen · <?= count($alle) ?> zum Versand markiert · <b><?= count($faellig) ?> jetzt fällig</b></p>
         </div>
         <a class="btn" href="index.php?p=text">Text bearbeiten</a>
     </div>
 
     <?php if ($ohneServer): ?>
-        <p class="hinweis warn">Für <?= h(implode(', ', $ohneServer)) ?> ist noch kein Mailserver eingetragen → <a href="index.php?p=absender">Absender</a>.</p>
+        <p class="hinweis warn">Für <?= h(implode(', ', $ohneServer)) ?> ist noch kein Mailserver eingetragen → <a href="index.php?p=absender"><?= ist_admin() ? 'Absender' : 'Mein Postfach' ?></a>.</p>
     <?php endif; ?>
     <?php if ($bildFehlt): ?>
         <p class="hinweis warn">Im Mailtext steht ein Bild, das noch nicht hochgeladen ist: <b><?= h(implode(', ', $bildFehlt)) ?></b> → <a href="index.php?p=text#bilder">Mailtext → Bilder</a>. Ohne Upload wird es beim Versand weggelassen.</p>
     <?php endif; ?>
     <?php if ($ohnePw): ?>
-        <p class="hinweis warn">Für <?= h(implode(', ', $ohnePw)) ?> ist noch kein Postfach-Passwort hinterlegt → <a href="index.php?p=absender">Absender</a>.</p>
+        <p class="hinweis warn">Für <?= h(implode(', ', $ohnePw)) ?> ist noch kein Postfach-Passwort hinterlegt → <a href="index.php?p=absender"><?= ist_admin() ? 'Absender' : 'Mein Postfach' ?></a>.</p>
     <?php endif; ?>
 
     <div class="raster2">
@@ -274,7 +361,7 @@ function seite_versand(): void
             <p class="leise">Schickt die Mail, so wie sie der gewählte Empfänger bekäme, an eine Testadresse. Es wird kein Datum eingetragen.</p>
             <label>Aussehen wie für
                 <select id="test-empf">
-                    <?php foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $e): ?>
+                    <?php foreach ($liste as $e): ?>
                         <option value="<?= $e['id'] ?>"><?= h(empf_label($e)) ?></option>
                     <?php endforeach; ?>
                 </select>
@@ -322,7 +409,8 @@ function seite_versand(): void
             <input type="datetime-local" id="plan-zeit" style="width:auto;margin:0" min="<?= date('Y-m-d\TH:i') ?>">
             <button class="btn primaer" id="btn-planen">Versand planen</button>
         </div>
-        <?php $plaene = db()->query("SELECT * FROM planung WHERE status IN ('geplant','laeuft') OR zeit >= datetime('now','-14 days') ORDER BY zeit DESC LIMIT 20")->fetchAll(); ?>
+        <?php $pst = db()->prepare("SELECT * FROM planung WHERE (lower(absender) = lower(?) OR (absender = '' AND ?)) AND (status IN ('geplant','laeuft') OR zeit >= datetime('now','-14 days')) ORDER BY zeit DESC LIMIT 20");
+              $pst->execute([$K, ist_admin() ? 1 : 0]); $plaene = $pst->fetchAll(); ?>
         <?php if ($plaene): ?>
             <table class="tabelle" style="margin-top:1rem">
                 <thead><tr><th>Zeitpunkt</th><th>Art</th><th>Status</th><th>Ergebnis</th><th></th></tr></thead>
@@ -377,25 +465,26 @@ function seite_versand(): void
 
 function seite_text(): void
 {
+    $K = ansicht();
     $bilder = array_map('basename', glob(data_dir() . '/bilder/*.{jpg,jpeg,png,gif,webp,JPG,JPEG,PNG,GIF}', GLOB_BRACE) ?: []);
     ?>
     <form method="post" action="index.php?p=text&a=text" id="text-form">
         <input type="hidden" name="csrf" value="<?= csrf() ?>">
         <div class="kopfzeile">
-            <h1>Mailtext</h1>
+            <h1>Mailtext <span class="liste-name"><?= h($K) ?></span></h1>
             <button class="btn primaer">Speichern</button>
         </div>
         <div class="raster-text">
             <div>
                 <section class="karte">
-                    <label>Betreff <input name="betreff" id="f-betreff" data-ziel value="<?= h(setting('betreff')) ?>"></label>
+                    <label>Betreff <input name="betreff" id="f-betreff" data-ziel value="<?= h(ts('betreff', $K)) ?>"></label>
                     <h2 style="margin-top:1rem">Anrede</h2>
                     <div class="raster3">
-                        <label>bei Anrede „Herr“ <input name="anrede_herr" data-ziel value="<?= h(setting('anrede_herr')) ?>" placeholder="z. B. Lieber {Ansprechpartner},"></label>
-                        <label>bei Anrede „Frau“ <input name="anrede_frau" data-ziel value="<?= h(setting('anrede_frau')) ?>" placeholder="z. B. Liebe {Ansprechpartner},"></label>
-                        <label>bei „sonstig“ <input name="anrede_sonst" data-ziel value="<?= h(setting('anrede_sonst')) ?>" placeholder="z. B. Hallo {Kunde},"></label>
+                        <label>bei Anrede „Herr“ <input name="anrede_herr" data-ziel value="<?= h(ts('anrede_herr', $K)) ?>" placeholder="z. B. Lieber {Ansprechpartner},"></label>
+                        <label>bei Anrede „Frau“ <input name="anrede_frau" data-ziel value="<?= h(ts('anrede_frau', $K)) ?>" placeholder="z. B. Liebe {Ansprechpartner},"></label>
+                        <label>bei „sonstig“ <input name="anrede_sonst" data-ziel value="<?= h(ts('anrede_sonst', $K)) ?>" placeholder="z. B. Hallo {Kunde},"></label>
                     </div>
-                    <label style="max-width:33%">wenn ein Feld leer ist (ohne Felder) <input name="anrede_ersatz" value="<?= h(setting('anrede_ersatz', 'Hallo zusammen,')) ?>" placeholder="z. B. Hallo zusammen,"></label>
+                    <label style="max-width:33%">wenn ein Feld leer ist (ohne Felder) <input name="anrede_ersatz" value="<?= h(ts('anrede_ersatz', $K, 'Hallo zusammen,')) ?>" placeholder="z. B. Hallo zusammen,"></label>
                     <div class="platzhalter">
                         <span class="leise klein">Feld aus der Adressliste einsetzen:</span>
                         <?php foreach (platzhalter_felder() as $pn => $pf): ?>
@@ -415,14 +504,14 @@ function seite_text(): void
                         <button type="button" data-tag='&nbsp;&nbsp;&nbsp;&nbsp;&#10003; |'>✓ Einrückung</button>
                         <button type="button" data-tag='<a href="https://">|</a>'>Link</button>
                     </div>
-                    <textarea name="text" id="f-text" data-ziel rows="22" spellcheck="true"><?= h(setting('text')) ?></textarea>
+                    <textarea name="text" id="f-text" data-ziel rows="22" spellcheck="true"><?= h(ts('text', $K)) ?></textarea>
                     <p class="leise klein">Jede Zeile wird eine Zeile in der Mail, leere Zeilen werden Abstände. HTML ist erlaubt (wie in der Excel-Vorlage).</p>
                 </section>
                 <section class="karte" id="anhaenge">
                     <h2>Anhänge</h2>
                     <p class="leise klein">Alle Dateien hier gehen an <b>alle</b> Empfänger mit.</p>
                     <table class="tabelle">
-                        <?php foreach (anhaenge() as $a): ?>
+                        <?php foreach (anhaenge($K) as $a): ?>
                             <tr>
                                 <td class="leise nowrap" style="width:1%">Anhang <?= $a['slot'] ?></td>
                                 <td><?= $a['datei'] ? '📎 ' . h($a['originalname']) : '<span class="leise">keine Datei</span>' ?></td>
@@ -443,7 +532,7 @@ function seite_text(): void
                     <label>Vorschau für
                         <select id="vorschau-fuer">
                             <option value="0">Beispiel: Frau Müller, Beispiel e. V.</option>
-                            <?php foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $ve): ?>
+                            <?php foreach (liste_von($K) as $ve): ?>
                                 <option value="<?= (int)$ve['id'] ?>"><?= h(empf_label($ve)) ?></option>
                             <?php endforeach; ?>
                         </select>
@@ -465,7 +554,7 @@ function seite_text(): void
                         <?php endforeach; ?>
                     </ul>
                     <button type="button" class="btn" onclick="document.getElementById('bild-datei').click()">Bild hochladen</button>
-                    <?php if (strpos(setting('text'), 'bilder/christ.jpg') !== false && !in_array('christ.jpg', $bilder, true)): ?>
+                    <?php if (strpos(ts('text', $K), 'bilder/christ.jpg') !== false && !in_array('christ.jpg', $bilder, true)): ?>
                         <p class="hinweis warn klein">Der Text verwendet <code>christ.jpg</code> aus der Excel-Vorlage. Bitte dieses Bild hier hochladen.</p>
                     <?php endif; ?>
                 </section>
@@ -494,10 +583,10 @@ function seite_text(): void
 
 function seite_adressen(): void
 {
-    $liste = db()->query('SELECT * FROM empfaenger ORDER BY nr, id')->fetchAll();
+    $liste = liste_von(ansicht());
     ?>
     <div class="kopfzeile">
-        <h1>Adressen <small class="leise"><?= count($liste) ?></small></h1>
+        <h1>Adressen <span class="liste-name"><?= h(ansicht()) ?></span> <small class="leise"><?= count($liste) ?></small></h1>
         <div class="knopfreihe">
             <input type="search" id="suche" placeholder="Suchen …">
             <a class="btn" href="index.php?p=export">CSV exportieren</a>
@@ -512,7 +601,7 @@ function seite_adressen(): void
             <tr>
                 <th>Nr</th><th>Abs.</th><th>Kunde</th><th>Anrede</th><th>Ansprechp.</th><th>E-Mail</th>
                 <?php foreach (zusatzfelder() as $zn): ?><th><?= h($zn) ?></th><?php endforeach; ?>
-                <th class="mitte">Versenden</th><th class="rechts">Intervall</th><th>Letzte Mail</th><th>Nächste</th><th></th>
+                <th class="mitte"><label class="alle-schalter" title="Alle sichtbaren Adressen an- oder abhaken"><input type="checkbox" id="alle-versenden"> Versenden</label></th><th class="rechts">Intervall</th><th>Letzte Mail</th><th>Nächste</th><th></th>
             </tr>
             </thead>
             <tbody>
@@ -553,6 +642,13 @@ function seite_adressen(): void
             </form>
         </div>
     </section>
+    <?php if ($liste): ?>
+        <form method="post" action="index.php?p=adressen&a=liste_leeren" class="rechts" style="margin-bottom:.6rem"
+              onsubmit="return confirm('Wirklich ALLE <?= count($liste) ?> Adressen der Liste <?= h(ansicht()) ?> löschen? Das lässt sich nicht rückgängig machen. Tipp: vorher „CSV exportieren“.')">
+            <input type="hidden" name="csrf" value="<?= csrf() ?>">
+            <button class="btn klein gefahr">Liste <?= h(ansicht()) ?> leeren</button>
+        </form>
+    <?php endif; ?>
     <p class="leise klein">„Versenden“ angehakt = bekommt die Rundmail. Hellgrün = ist beim nächsten „Fällige senden“ dabei. Häkchen werden sofort gespeichert.</p>
 
     <dialog id="import-dlg" class="dlg klein">
@@ -575,7 +671,11 @@ function seite_adressen(): void
 function seite_adresse(int $id): void
 {
     $e = $id ? empfaenger_get($id) : null;
-    $e = $e ?? array_fill_keys(EMPF_FELDER, '') + ['id' => 0, 'versenden' => 1, 'absender' => 'TM'];
+    if ($e && !darf_empf($e)) {
+        echo '<p class="hinweis fehler">Dieser Empfänger gehört nicht zu deiner Liste.</p>';
+        return;
+    }
+    $e = $e ?? array_fill_keys(EMPF_FELDER, '') + ['id' => 0, 'versenden' => 1, 'absender' => ansicht(), 'extra' => '{}'];
     $abs = db()->query('SELECT kuerzel, email FROM absender ORDER BY id')->fetchAll();
     ?>
     <div class="kopfzeile"><h1><?= $id ? 'Empfänger bearbeiten' : 'Neuer Empfänger' ?></h1></div>
@@ -584,13 +684,17 @@ function seite_adresse(int $id): void
         <input type="hidden" name="id" value="<?= (int)$e['id'] ?>">
         <div class="raster3">
             <label>Nr <input type="number" name="nr" value="<?= h($e['nr']) ?>" placeholder="automatisch"></label>
-            <label>Absender
+            <?php if (!ist_admin()): ?>
+                <label>Liste <input value="<?= h(ansicht()) ?>" disabled></label>
+            <?php else: ?>
+            <label>Liste (Absender)
                 <select name="absender">
                     <?php foreach ($abs as $a): ?>
                         <option value="<?= h($a['kuerzel']) ?>" <?= strcasecmp($a['kuerzel'], (string)$e['absender']) === 0 ? 'selected' : '' ?>><?= h($a['kuerzel'] . ' – ' . $a['email']) ?></option>
                     <?php endforeach; ?>
                 </select>
             </label>
+            <?php endif; ?>
             <label>Kunde / Organisation <input name="kunde" value="<?= h($e['kunde']) ?>"></label>
         </div>
         <div class="raster3">
@@ -637,6 +741,7 @@ function seite_adresse(int $id): void
 
 function seite_absender(): void
 {
+    $admin = ist_admin();
     $id = (int)($_GET['id'] ?? 0);
     $liste = db()->query('SELECT * FROM absender ORDER BY id')->fetchAll();
     $edit = null;
@@ -645,21 +750,32 @@ function seite_absender(): void
             $edit = $a;
         }
     }
-    $neu = isset($_GET['neu']);
+    $neu = $admin && isset($_GET['neu']);
+    if ($admin && !$edit && !$neu) {
+        $edit = null;
+    }
+    if (!$admin) {
+        $edit = absender_get(ich());     // ein User sieht nur sein eigenes Postfach
+        $liste = [];
+    }
     ?>
     <div class="kopfzeile">
-        <h1>Absender</h1>
-        <a class="btn primaer" href="index.php?p=absender&neu=1">+ Neuer Absender</a>
+        <h1><?= $admin ? 'Absender &amp; User' : 'Mein Postfach' ?></h1>
+        <?php if ($admin): ?><a class="btn primaer" href="index.php?p=absender&neu=1">+ Neuer Absender / User</a><?php endif; ?>
     </div>
-    <p class="leise">Die Postfächer, aus denen verschickt wird. Jedes Postfach hat eigenen Mailserver und eigene Anmeldedaten. Bei jedem Empfänger steht das Kürzel des Absenders.</p>
+    <?php if ($admin): ?>
+        <p class="leise">Jeder Absender ist auch ein <b>User</b>: Er meldet sich mit seinem Kürzel und seinem Login-Passwort an und sieht nur seine eigene Adressliste, seinen Mailtext und sein Protokoll. Du als Admin siehst alles und wählst oben rechts, welche Liste du bearbeitest.</p>
+    <?php else: ?>
+        <p class="leise">Dein Postfach, aus dem deine Rundmails verschickt werden, und dein Login für Rundmail.</p>
+    <?php endif; ?>
 
     <?php if ($edit || $neu): $a = $edit ?? ['id' => 0, 'kuerzel' => '', 'email' => '', 'name' => '', 'smtp_host' => '', 'smtp_port' => 587, 'smtp_secure' => 'tls', 'smtp_user' => '', 'smtp_pass' => '', 'signatur' => ''];
         [$sHost, $sPort, $sSec] = smtp_absender($a); if ($sHost === 'smtp.example.de') { $sHost = ''; } ?>
         <form method="post" action="index.php?p=absender&a=abs" class="karte formular">
             <input type="hidden" name="csrf" value="<?= csrf() ?>"><input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
-            <h2><?= $a['id'] ? h($a['kuerzel']) . ' bearbeiten' : 'Neuer Absender' ?></h2>
+            <h2><?= $a['id'] ? h($a['kuerzel']) . ($admin ? ' bearbeiten' : '') : 'Neuer Absender / User' ?></h2>
             <div class="raster3">
-                <label>Kürzel <input name="kuerzel" value="<?= h($a['kuerzel']) ?>" required></label>
+                <label>Kürzel = Benutzername <input name="kuerzel" value="<?= h($a['kuerzel']) ?>" pattern="[A-Za-z0-9_\-]{1,20}" required <?= $admin ? '' : 'disabled' ?>></label>
                 <label>E-Mail-Adresse <input type="email" name="email" value="<?= h($a['email']) ?>" required></label>
                 <label>Anzeigename <input name="name" value="<?= h($a['name']) ?>" placeholder="z. B. Kinderschutzbund Zittau"></label>
             </div>
@@ -686,18 +802,32 @@ function seite_absender(): void
                 </div>
                 <div class="raster3">
                     <label>Benutzername <input name="smtp_user" value="<?= h($a['smtp_user']) ?>" placeholder="leer = E-Mail-Adresse"></label>
-                    <label>Passwort <input type="password" name="smtp_pass" autocomplete="new-password" placeholder="<?= $a['smtp_pass'] !== '' ? '•••••• (gespeichert, leer lassen = behalten)' : 'noch nicht hinterlegt' ?>"></label>
+                    <label>Postfach-Passwort <input type="password" name="smtp_pass" autocomplete="new-password" placeholder="<?= $a['smtp_pass'] !== '' ? '•••••• (gespeichert, leer lassen = behalten)' : 'noch nicht hinterlegt' ?>"></label>
                     <div></div>
                 </div>
+            </fieldset>
+            <fieldset>
+                <legend>Login für Rundmail</legend>
+                <div class="raster3">
+                    <label>Login-Passwort <input type="password" name="login_pw" autocomplete="new-password" minlength="8"
+                        placeholder="<?= ($a['login_hash'] ?? '') !== '' ? '•••••• (gesetzt, leer lassen = behalten)' : 'noch keins – kein Login möglich' ?>"></label>
+                    <?php if ($admin): ?>
+                        <label class="check gross"><input type="checkbox" name="ist_admin" value="1" <?= !empty($a['ist_admin']) ? 'checked' : '' ?>> darf alles (Admin)</label>
+                        <?php if (($a['login_hash'] ?? '') !== ''): ?>
+                            <label class="check gross"><input type="checkbox" name="login_sperren" value="1"> Login sperren</label>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </div>
+                <p class="leise klein">Anmelden mit Benutzer <b><?= h($a['kuerzel'] ?: 'Kürzel') ?></b> und diesem Passwort (mindestens 8 Zeichen). Das ist nicht das Postfach-Passwort oben.</p>
             </fieldset>
             <label>Signatur (HTML, ersetzt die Outlook-Signatur)
                 <textarea name="signatur" rows="6"><?= h($a['signatur']) ?></textarea></label>
             <div class="knopfreihe">
                 <button class="btn primaer">Speichern</button>
-                <a class="btn" href="index.php?p=absender">Abbrechen</a>
+                <?php if ($admin): ?><a class="btn" href="index.php?p=absender">Abbrechen</a><?php endif; ?>
                 <?php if ($a['id']): ?>
                     <button type="button" class="btn" data-smtp-test="<?= (int)$a['id'] ?>">Verbindung testen</button>
-                    <button class="btn gefahr rechts-aussen" form="abs-weg">Löschen</button>
+                    <?php if ($admin): ?><button class="btn gefahr rechts-aussen" form="abs-weg">Löschen</button><?php endif; ?>
                 <?php endif; ?>
             </div>
             <p class="leise klein">„Verbindung testen“ prüft die <b>gespeicherten</b> Daten – also erst speichern, dann testen.</p>
@@ -710,15 +840,18 @@ function seite_absender(): void
         <?php endif; ?>
     <?php endif; ?>
 
+    <?php if ($admin): ?>
     <section class="karte ohne-rand">
         <table class="tabelle">
-            <thead><tr><th>Kürzel</th><th>E-Mail</th><th>Name</th><th>Mailserver</th><th>Passwort</th><th>Signatur</th><th></th></tr></thead>
+            <thead><tr><th>Kürzel</th><th>E-Mail</th><th>Name</th><th>Mailserver</th><th>Postfach-PW</th><th>Login</th><th class="rechts">Adressen</th><th>Signatur</th><th></th></tr></thead>
             <tbody>
             <?php foreach ($liste as $a): ?>
                 <tr>
                     <td><b><?= h($a['kuerzel']) ?></b></td><td><?= h($a['email']) ?></td><td><?= h($a['name']) ?></td>
                     <td><?php [$lh, $lp] = smtp_absender($a); echo ($lh !== '' && $lh !== 'smtp.example.de') ? h("$lh:$lp") : '<span class="badge warn">fehlt</span>'; ?></td>
                     <td><?= $a['smtp_pass'] !== '' ? '<span class="badge ok">hinterlegt</span>' : '<span class="badge warn">fehlt</span>' ?></td>
+                    <td><?= $a['login_hash'] !== '' ? '<span class="badge ok">' . (!empty($a['ist_admin']) ? 'Admin' : 'aktiv') . '</span>' : '<span class="badge">kein Login</span>' ?></td>
+                    <td class="rechts"><?= count(liste_von($a['kuerzel'])) ?></td>
                     <td><?= $a['signatur'] !== '' ? '✓' : '<span class="leise">–</span>' ?></td>
                     <td class="rechts"><a class="btn klein" href="index.php?p=absender&id=<?= $a['id'] ?>">Bearbeiten</a></td>
                 </tr>
@@ -726,12 +859,19 @@ function seite_absender(): void
             </tbody>
         </table>
     </section>
+    <?php endif; ?>
     <?php
 }
 
 function seite_protokoll(): void
 {
-    $liste = db()->query('SELECT * FROM log ORDER BY id DESC LIMIT 500')->fetchAll();
+    if (ist_admin()) {
+        $liste = db()->query('SELECT * FROM log ORDER BY id DESC LIMIT 500')->fetchAll();
+    } else {
+        $st = db()->prepare('SELECT * FROM log WHERE lower(absender) = lower(?) ORDER BY id DESC LIMIT 500');
+        $st->execute([ansicht()]);
+        $liste = $st->fetchAll();
+    }
     ?>
     <div class="kopfzeile">
         <h1>Protokoll</h1>
@@ -772,17 +912,30 @@ function seite_kopf(string $titel, string $aktiv, bool $nav = true): void
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title><?= h($titel) ?> · Rundmail</title>
-    <link rel="stylesheet" href="assets/style.css?v=4">
+    <link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body data-csrf="<?= h(csrf()) ?>" data-pause-nach="<?= max(1, (int)cfg('pause_nach')) ?>" data-pause-sek="<?= (int)cfg('pause_sekunden') ?>">
 <?php if ($nav): ?>
 <header class="leiste">
     <a class="logo" href="index.php"><?= logo_html() ?><span>Rundmail</span></a>
     <nav>
-        <?php foreach (['versand' => 'Versand', 'text' => 'Mailtext', 'adressen' => 'Adressen', 'absender' => 'Absender', 'protokoll' => 'Protokoll'] as $k => $l): ?>
+        <?php foreach (['versand' => 'Versand', 'text' => 'Mailtext', 'adressen' => 'Adressen', 'absender' => ist_admin() ? 'Absender & User' : 'Mein Postfach', 'protokoll' => 'Protokoll'] as $k => $l): ?>
             <a href="index.php?p=<?= $k ?>" class="<?= ($aktiv === $k || ($k === 'adressen' && $aktiv === 'adresse')) ? 'aktiv' : '' ?>"><?= $l ?></a>
         <?php endforeach; ?>
     </nav>
+    <?php if (ist_admin()): ?>
+        <form class="ansicht" method="get" action="index.php">
+            <input type="hidden" name="p" value="<?= h($aktiv === 'adresse' ? 'adressen' : ($aktiv ?: 'versand')) ?>">
+            <label>Liste
+                <select name="ansicht" onchange="this.form.submit()">
+                    <?php foreach (db()->query('SELECT kuerzel FROM absender ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) as $ak): ?>
+                        <option <?= strcasecmp($ak, ansicht()) === 0 ? 'selected' : '' ?>><?= h($ak) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+        </form>
+    <?php endif; ?>
+    <span class="wer"><?= ist_admin() ? (ich() !== '' ? h(ich()) . ' · Admin' : 'Admin') : h(ich()) ?></span>
     <a class="abmelden" href="index.php?p=logout">Abmelden</a>
 </header>
 <?php endif; ?>
@@ -796,7 +949,7 @@ function seite_fuss(): void
 {
     ?>
 </main>
-<script src="assets/app.js?v=4"></script>
+<script src="assets/app.js?v=5"></script>
 </body>
 </html>
 <?php
@@ -830,15 +983,12 @@ function upload_fehler(?array $f): string
     };
 }
 
-function anhang_loeschen(int $slot): void
+/** Alle Empfänger einer Liste */
+function liste_von(string $kuerzel): array
 {
-    $st = db()->prepare('SELECT datei FROM anhaenge WHERE slot = ?');
-    $st->execute([$slot]);
-    $d = (string)$st->fetchColumn();
-    if ($d !== '') {
-        @unlink(data_dir() . '/anhaenge/' . basename($d));
-    }
-    db()->prepare("UPDATE anhaenge SET datei = '', originalname = '' WHERE slot = ?")->execute([$slot]);
+    $st = db()->prepare('SELECT * FROM empfaenger WHERE lower(absender) = lower(?) ORDER BY nr, id');
+    $st->execute([$kuerzel]);
+    return $st->fetchAll();
 }
 
 function empf_label(array $e): string
@@ -872,13 +1022,13 @@ function csv_aliase(): array
 function csv_export(): void
 {
     header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="rundmail-adressen-' . date('Y-m-d') . '.csv"');
+    header('Content-Disposition: attachment; filename="rundmail-adressen-' . preg_replace('/[^A-Za-z0-9_-]/', '', ansicht()) . '-' . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");                       // BOM, damit Excel Umlaute richtig zeigt
     $sp = csv_spalten();
     $zf = zusatzfelder();
     fputcsv($out, [...array_keys($sp), ...$zf], ';', '"', '');
-    foreach (db()->query('SELECT * FROM empfaenger ORDER BY nr, id') as $e) {
+    foreach (liste_von(ansicht()) as $e) {
         $row = [];
         foreach ($sp as $f) {
             $v = $e[$f];
@@ -896,7 +1046,7 @@ function csv_export(): void
     }
 }
 
-function csv_import(string $datei, bool $ersetzen): array
+function csv_import(string $datei, bool $ersetzen, string $kuerzel): array
 {
     $inhalt = (string)file_get_contents($datei);
     $inhalt = preg_replace('/^\xEF\xBB\xBF/', '', $inhalt);
@@ -930,10 +1080,9 @@ function csv_import(string $datei, bool $ersetzen): array
     }
 
     $pdo = db();
-    $standardAbs = (string)($pdo->query('SELECT kuerzel FROM absender ORDER BY id LIMIT 1')->fetchColumn() ?: '');
     $pdo->beginTransaction();
     if ($ersetzen) {
-        $pdo->exec('DELETE FROM empfaenger');
+        $pdo->prepare('DELETE FROM empfaenger WHERE lower(absender) = lower(?)')->execute([$kuerzel]);   // nur die eigene Liste
     }
     $n = 0;
     while (($w = fgetcsv($fh, 0, $trenner, '"', '')) !== false) {
@@ -951,9 +1100,7 @@ function csv_import(string $datei, bool $ersetzen): array
         if (!in_array('versenden', $map, true)) {
             $e['versenden'] = true;          // Liste ohne Spalte „Versenden“: alle bekommen die Rundmail
         }
-        if (($e['absender'] ?? '') === '') {
-            $e['absender'] = $standardAbs;   // ohne Spalte „Absender“: erster Absender
-        }
+        $e['absender'] = $kuerzel;           // Import landet immer in der gerade gewählten Liste
         foreach ($extraSpalten as $i => $name) {
             $e['extra'][$name] = trim((string)($w[$i] ?? ''));
         }
