@@ -16,7 +16,8 @@ services:
       - /share/Container/rundmail/data:/var/www/data
       - /share/Container/rundmail/app/docker/php.ini:/usr/local/etc/php/conf.d/rundmail.ini:ro
     dns:
-      - 192.168.178.1
+      - 192.168.178.1      # UniFi-Router
+      - 9.9.9.9            # Reserve, falls der Router mal zu langsam antwortet
     # Datenordner beschreibbar machen, Zeitsteuerung (jede Minute) im Hintergrund starten, dann Webserver
     command:
       - bash

@@ -709,6 +709,24 @@ function neuer_lauf(): string
     return date('Ymd-His') . '-' . bin2hex(random_bytes(3));
 }
 
+/** Führt $f aus und wiederholt es bei vorübergehenden Verbindungsfehlern
+ *  (DNS „Temporary failure in name resolution“, Zeitüberschreitung, Verbindung abgelehnt).
+ *  Falsches Passwort o. Ä. wird nicht wiederholt. */
+function mit_wiederholung(callable $f, int $versuche = 3)
+{
+    for ($i = 1; ; $i++) {
+        try {
+            return $f();
+        } catch (Throwable $ex) {
+            $voruebergehend = preg_match('/could not connect|failed to connect|name resolution|getaddrinfo|timed? ?out|connection refused|connection reset|stream_socket_client/i', $ex->getMessage());
+            if (!$voruebergehend || $i >= $versuche) {
+                throw $ex;
+            }
+            sleep(3 * $i);   // 3 s, dann 6 s
+        }
+    }
+}
+
 /** Versendet an einen Empfänger (gemeinsam für Browser-Versand und Zeitsteuerung) */
 function versand_einzeln(array $e, string $modus, string $lauf): array
 {
@@ -718,7 +736,7 @@ function versand_einzeln(array $e, string $modus, string $lauf): array
     $abs = absender_get($e['absender']);
     $kuerzel = $abs['kuerzel'] ?? $e['absender'];
     try {
-        $an = mail_senden($e);
+        $an = mit_wiederholung(fn() => mail_senden($e));
         if ($modus === 'faellig') {
             db()->prepare('UPDATE empfaenger SET letzte = ? WHERE id = ?')->execute([date('Y-m-d'), $e['id']]);
         }
@@ -769,7 +787,7 @@ function bericht_senden(string $lauf, string $art): array
             $mail->addAddress($abs['email']);
             $mail->Subject = 'Rundmail-Protokoll: ' . $betreff . ' – ' . $ok . ' gesendet' . ($fehler ? ', ' . $fehler . ' Fehler' : '');
             $mail->msgHTML($html);
-            $mail->send();
+            mit_wiederholung(fn() => $mail->send());
             $ergebnis[$kuerzel] = 'ok';
         } catch (Throwable $ex) {
             $ergebnis[$kuerzel] = $ex->getMessage();

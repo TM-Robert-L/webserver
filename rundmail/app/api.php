@@ -113,6 +113,20 @@ try {
             }
             antwort(['fehler' => $r['fehler'], 'an' => $r['an']]);
 
+        case 'erneut':   // fehlgeschlagene Mail aus dem Protokoll noch einmal senden
+            $st = db()->prepare("SELECT * FROM log WHERE id = ? AND status = 'fehler'");
+            $st->execute([(int)$_POST['id']]);
+            $l = $st->fetch();
+            if (!$l || !$l['empfaenger_id'] || !in_array($l['modus'], ['faellig', 'alle'], true)) {
+                antwort(['fehler' => 'Dieser Eintrag lässt sich nicht erneut senden.']);
+            }
+            $e = empf_mit_recht((int)$l['empfaenger_id']);
+            $r = versand_einzeln($e, $l['modus'], (string)$l['lauf']);
+            if ($r['status'] === 'uebersprungen') {
+                antwort(['fehler' => 'Dieser Empfänger hat die Mail inzwischen schon bekommen.']);
+            }
+            antwort($r['status'] === 'ok' ? ['ok' => true, 'an' => $r['an']] : ['fehler' => $r['fehler']]);
+
         case 'lauf_start':
             antwort(['lauf' => neuer_lauf()]);
 
@@ -151,7 +165,7 @@ try {
                 antwort(['fehler' => 'Bitte Empfänger und gültige Testadresse angeben.']);
             }
             try {
-                mail_senden($e, [$an]);
+                mit_wiederholung(fn() => mail_senden($e, [$an]));
                 log_eintrag((int)$e['id'], $an, 'test', 'ok', '', '', empf_kuerzel($e));
                 antwort(['ok' => true]);
             } catch (Throwable $ex) {

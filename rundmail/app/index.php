@@ -891,7 +891,18 @@ function seite_protokoll(): void
                     <td class="nowrap"><?= h(date('d.m.Y H:i', strtotime($l['zeit']))) ?></td>
                     <td><?= h($l['an']) ?></td><td><?= h($l['betreff']) ?></td>
                     <td><?= h(['faellig' => 'fällig', 'alle' => 'alle', 'test' => 'Test'][$l['modus']] ?? $l['modus']) ?></td>
-                    <td><?= $l['status'] === 'ok' ? '<span class="badge ok">gesendet</span>' : '<span class="badge fehler">Fehler</span> <small>' . h($l['fehler']) . '</small>' ?></td>
+                    <td><?php if ($l['status'] === 'ok'): ?><span class="badge ok">gesendet</span>
+                        <?php else: ?><span class="badge fehler">Fehler</span> <small><?= h($l['fehler']) ?></small>
+                            <?php if (in_array($l['modus'], ['faellig', 'alle'], true) && $l['empfaenger_id']):
+                                $sp = db()->prepare("SELECT COUNT(*) FROM log WHERE empfaenger_id = ? AND status = 'ok' AND id > ? AND lauf = ?");
+                                $sp->execute([$l['empfaenger_id'], $l['id'], $l['lauf']]);
+                                if ((int)$sp->fetchColumn() > 0): ?>
+                                    <span class="badge ok">später gesendet</span>
+                                <?php else: ?>
+                                    <button class="btn klein" data-erneut="<?= (int)$l['id'] ?>">Erneut senden</button>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        <?php endif; ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
@@ -949,7 +960,7 @@ function seite_fuss(): void
 {
     ?>
 </main>
-<script src="assets/app.js?v=5"></script>
+<script src="assets/app.js?v=6"></script>
 </body>
 </html>
 <?php
